@@ -60,6 +60,8 @@ export class IObjectClient {
   private nextId: RequestId = 1;
   private readonly pending = new Map<RequestId, Pending>();
   private readonly handlers = new Map<SubscriptionId, EventHandler>();
+  /** 会话级隐式事件处理器（subscription=0，当前仅服务端强制推送的 Released）。 */
+  private readonly implicitHandlers = new Set<EventHandler>();
   private readonly closeListeners: Array<() => void> = [];
   private closed = false;
   private opened = false;
@@ -152,6 +154,17 @@ export class IObjectClient {
     }
     this.handlers.set(subscription, handler);
     return new Subscription(this, subscription);
+  }
+
+  /**
+   * 订阅会话级隐式事件（subscription=0），当前只有对象消亡时的 Released。
+   * 与 subscribe() 不同，这里不需要 addr/type 请求；返回注销函数。
+   */
+  onImplicitEvent(handler: EventHandler): () => void {
+    this.implicitHandlers.add(handler);
+    return () => {
+      this.implicitHandlers.delete(handler);
+    };
   }
 
   /** 取消订阅（由 Subscription.cancel 调用）。 */
@@ -270,10 +283,6 @@ export class IObjectClient {
 
   private onEvent(frame: Frame): void {
     const subscription = asNumber(frame.subscription, "subscription");
-    const handler = this.handlers.get(subscription);
-    if (!handler) {
-      return;
-    }
     const event: IObjectEvent = {
       event: frame.event as string,
       subscription,
@@ -281,6 +290,20 @@ export class IObjectClient {
       channel: typeof frame.channel === "string" ? frame.channel : "",
       data: frame.data instanceof Uint8Array ? frame.data : undefined,
     };
+    if (subscription === 0) {
+      for (const handler of [...this.implicitHandlers]) {
+        try {
+          handler(event);
+        } catch (error) {
+          console.error("[iobject-js] 隐式事件处理器抛出异常", error);
+        }
+      }
+      return;
+    }
+    const handler = this.handlers.get(subscription);
+    if (!handler) {
+      return;
+    }
     try {
       handler(event);
     } catch (error) {
@@ -304,6 +327,7 @@ export class IObjectClient {
     }
     this.pending.clear();
     this.handlers.clear();
+    this.implicitHandlers.clear();
     const listeners = this.closeListeners.splice(0);
     for (const listener of listeners) {
       listener();

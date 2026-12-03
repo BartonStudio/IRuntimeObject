@@ -49,7 +49,9 @@ int main() {
     counter->Attach(node);
     TEST_CHECK(domain.RootAnchor()->Connect("Counter", node));
 
-    std::unique_ptr<iobject::RuntimeSession> session = domain.BridgeRoot().OpenSession();
+    int explicitSessionImplicitCount = 0;
+    std::unique_ptr<iobject::RuntimeSession> session = domain.BridgeRoot().OpenSession(
+        [&](const iobject::RemoteEventMessage&) { ++explicitSessionImplicitCount; });
     const iobject::RemoteObjectHandle handle = session->ResolveRootChild("Counter");
     TEST_CHECK(handle != 0);
 
@@ -95,15 +97,35 @@ int main() {
         });
     TEST_CHECK(releasedSub != 0);
 
+    // 另一个会话没有显式订阅 Released：应收到服务端强制推送的隐式帧。
+    int implicitCount = 0;
+    iobject::RemoteObjectHandle implicitSource = 0;
+    iobject::RuntimeEventType implicitType;
+    std::unique_ptr<iobject::RuntimeSession> implicitSession = domain.BridgeRoot().OpenSession(
+        [&](const iobject::RemoteEventMessage& message) {
+            ++implicitCount;
+            implicitSource = message.source;
+            implicitType = message.type;
+        });
+    const iobject::RemoteObjectHandle implicitHandle =
+        implicitSession->ResolveRootChild("Counter");
+    TEST_CHECK(implicitHandle != 0);
+
     node->Release();
     TEST_CHECK(releasedCount == 1);
     TEST_CHECK(releasedSource == handle);
     TEST_CHECK(releasedType == iobject::RuntimeEventTypes::Released);
+    // 显式订阅过的会话不再收到隐式帧；没有订阅的会话恰好收到一帧。
+    TEST_CHECK(explicitSessionImplicitCount == 0);
+    TEST_CHECK(implicitCount == 1);
+    TEST_CHECK(implicitSource == implicitHandle);
+    TEST_CHECK(implicitType == iobject::RuntimeEventTypes::Released);
     TEST_CHECK(session->ResolveChild(handle, "Anything") == 0);
     TEST_CHECK(session->ReadData(handle, "Value", [](iobject::ByteView) {}) == false);
     counter->Increase();  // 节点已 Release，Publish 不再投递，也不应崩溃。
     TEST_CHECK(eventCount == 1);
 
+    implicitSession->Close();
     session->Close();
     delete node;  // owned=true，随节点 delete 释放 counter。
     return 0;

@@ -11,11 +11,13 @@ struct RuntimeSession::Impl {
     struct EventEntry {
         IRuntimeObject* source = nullptr;
         RuntimeSubscription subscription;
+        RuntimeEventType type;
     };
 
     IRuntimeObject* rootAnchor = nullptr;  // 非拥有，由 RuntimeDomain 持有。
     RemoteObjectHandle rootHandle = 0;     // 构造时登记的根锚点句柄。
     IRuntimeObject* relay = nullptr;       // 拥有：会话的中继订阅节点。
+    RemoteEventCallback onImplicitEvent;   // 会话级强制通知（subscription=0）。
     bool open = true;
     std::uint64_t nextSubscriptionId = 1;
     std::map<IRuntimeObject*, RemoteObjectHandle> handlesByObject;
@@ -34,12 +36,29 @@ struct RuntimeSession::Impl {
             return found->second;
         }
 
-        // 监视 Released：对象退出 IRuntimeObject 系统后句柄立即失效。
+        // 监视 Released：对象退出 IRuntimeObject 系统后句柄立即失效，
+        // 并在没有客户端显式订阅 Released 时强制推送一帧隐式通知。
         // 先建立订阅并验证成功，再统一登记三张表；订阅失败则不登记句柄，避免失去失效保护。
         RuntimeSubscription watch = relay->SubscribeEvent(
             object, RuntimeEventTypes::Released,
             [this, object](const RuntimeObjectEvent&) {
+                const auto found = handlesByObject.find(object);
+                const RemoteObjectHandle handle =
+                    found == handlesByObject.end() ? 0 : found->second;
+                const bool hasExplicit =
+                    hasActiveEventSubscription(object, RuntimeEventTypes::Released);
                 invalidate(object);
+                if (handle == 0 || hasExplicit || !onImplicitEvent) {
+                    return;
+                }
+                // 隐式通知是尽力而为：传输异常不得破坏本地对象释放路径。
+                try {
+                    RemoteEventMessage message;
+                    message.source = handle;
+                    message.type = RuntimeEventTypes::Released;
+                    onImplicitEvent(message);
+                } catch (...) {
+                }
             });
         if (!watch.IsActive()) {
             return 0;
@@ -50,6 +69,17 @@ struct RuntimeSession::Impl {
         objectsByHandle.emplace(handle, object);
         releaseWatchByObject.emplace(object, std::move(watch));
         return handle;
+    }
+
+    /// 判断该对象上是否已有指定类型的活动远程订阅（用于隐式 Released 去重）。
+    bool hasActiveEventSubscription(IRuntimeObject* source,
+                                    RuntimeEventTypeView type) const noexcept {
+        for (const auto& [id, entry] : eventSubscriptions) {
+            if (entry.source == source && entry.type == type && entry.subscription.IsActive()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     IRuntimeObject* resolve(RemoteObjectHandle handle) const {
@@ -91,10 +121,12 @@ struct RuntimeSession::Impl {
     }
 };
 
-RuntimeSession::RuntimeSession(IRuntimeObject* rootAnchor, IRuntimeObject* relay)
+RuntimeSession::RuntimeSession(IRuntimeObject* rootAnchor, IRuntimeObject* relay,
+                               RemoteEventCallback onImplicitEvent)
     : impl_(std::make_unique<Impl>()) {
     impl_->rootAnchor = rootAnchor;
     impl_->relay = relay;
+    impl_->onImplicitEvent = std::move(onImplicitEvent);
     impl_->rootHandle = impl_->registerObject(rootAnchor);
 }
 
@@ -190,7 +222,8 @@ std::uint64_t RuntimeSession::SubscribeEvent(RemoteObjectHandle handle, RuntimeE
     }
 
     const std::uint64_t id = impl_->nextSubscriptionId++;
-    impl_->eventSubscriptions.emplace(id, Impl::EventEntry{source, std::move(subscription)});
+    impl_->eventSubscriptions.emplace(
+        id, Impl::EventEntry{source, std::move(subscription), RuntimeEventType(type)});
     return id;
 }
 
@@ -215,13 +248,15 @@ bool RuntimeSession::HasObject(RemoteObjectHandle handle) const noexcept {
         && impl_->objectsByHandle.find(handle) != impl_->objectsByHandle.end();
 }
 
-std::unique_ptr<RuntimeSession> RuntimeBridgeRoot::OpenSession() {
+std::unique_ptr<RuntimeSession> RuntimeBridgeRoot::OpenSession(
+    RemoteEventCallback onImplicitEvent) {
     if (rootAnchor_ == nullptr) {
         return nullptr;
     }
     // 用 unique_ptr 守护 relay：RuntimeSession 构造抛异常时自动回收，避免泄漏。
     std::unique_ptr<IRuntimeObject> relayGuard(Runtime::make());
-    return std::unique_ptr<RuntimeSession>(new RuntimeSession(rootAnchor_, relayGuard.release()));
+    return std::unique_ptr<RuntimeSession>(
+        new RuntimeSession(rootAnchor_, relayGuard.release(), std::move(onImplicitEvent)));
 }
 
 } // namespace iobject

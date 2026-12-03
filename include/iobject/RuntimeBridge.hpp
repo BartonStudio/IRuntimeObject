@@ -69,7 +69,9 @@ public:
 
 private:
     friend class RuntimeBridgeRoot;
-    RuntimeSession(IRuntimeObject* rootAnchor, IRuntimeObject* relay);
+    /// onImplicitEvent 用于会话级强制通知（当前仅对象 Released），subscription 约定为 0。
+    RuntimeSession(IRuntimeObject* rootAnchor, IRuntimeObject* relay,
+                   RemoteEventCallback onImplicitEvent = {});
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -83,7 +85,8 @@ public:
     RuntimeBridgeRoot& operator=(const RuntimeBridgeRoot&) = delete;
 
     /// 根锚点不可用时返回 nullptr。会话由调用方持有，须先于 RuntimeDomain 销毁。
-    std::unique_ptr<RuntimeSession> OpenSession();
+    /// onImplicitEvent 用于推送无需客户端显式订阅的会话级事件（subscription=0）。
+    std::unique_ptr<RuntimeSession> OpenSession(RemoteEventCallback onImplicitEvent = {});
 
 private:
     friend class RuntimeDomain;

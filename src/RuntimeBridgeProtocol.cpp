@@ -73,6 +73,23 @@ struct RuntimeBridgePeer::Impl {
         send(ByteView(reinterpret_cast<const std::uint8_t*>(frame.data()), frame.size()));
     }
 
+    /// 下行事件帧。subscription=0 且 implicit=true 表示会话级强制通知（无需客户端订阅）。
+    void sendEventFrame(const RemoteEventMessage& message, std::uint64_t subscription,
+                        bool implicit = false) {
+        MsgPack::object frame{
+            {"event", MsgPack(message.type)},
+            {"subscription", MsgPack(subscription)},
+            {"addr", MsgPack(message.source)},
+            {"channel", MsgPack(message.channel)}};
+        if (message.data.has_value()) {
+            frame.emplace(MsgPack("data"), MsgPack(*message.data));
+        }
+        if (implicit) {
+            frame.emplace(MsgPack("implicit"), MsgPack(true));
+        }
+        sendMessage(MsgPack(std::move(frame)));
+    }
+
     void close() noexcept {
         if (!open) {
             return;
@@ -287,15 +304,7 @@ struct RuntimeBridgePeer::Impl {
         const std::uint64_t subscription = session->SubscribeEvent(
             addr, type,
             [this, subscriptionCell](const RemoteEventMessage& message) {
-                MsgPack::object frame{
-                    {"event", MsgPack(message.type)},
-                    {"subscription", MsgPack(*subscriptionCell)},
-                    {"addr", MsgPack(message.source)},
-                    {"channel", MsgPack(message.channel)}};
-                if (message.data.has_value()) {
-                    frame.emplace(MsgPack("data"), MsgPack(*message.data));
-                }
-                sendMessage(MsgPack(std::move(frame)));
+                sendEventFrame(message, *subscriptionCell);
             });
         if (subscription == 0) {
             sendMessage(errorResponse(id, "OperationFailed", "订阅失败"));
@@ -339,7 +348,9 @@ struct RuntimeBridgePeer::Impl {
             close();
             return;
         }
-        session = bridgeRoot->OpenSession();
+        session = bridgeRoot->OpenSession([this](const RemoteEventMessage& message) {
+            sendEventFrame(message, 0, true);
+        });
         if (session == nullptr || session->RootObject() == 0) {
             session.reset();
             sendMessage(errorResponse(id, "OperationFailed", "桥接不可用"));
