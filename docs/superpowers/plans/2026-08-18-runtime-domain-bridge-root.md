@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 实现规格书 `docs/superpowers/specs/2026-08-18-runtime-domain-bridge-root-design.md` 的 C++ 侧模型：`RuntimeDomain`（持有根锚点）、`RuntimeBridgeRoot`（会话入口）、`RuntimeSession`（句柄表 + 中继节点订阅），不引入传输与协议。
+**Goal:** 实现 `IObject_规则书与设计评估.md` 第 5 节描述的 C++ 侧模型：`RuntimeDomain`（持有根锚点）、`RuntimeBridgeRoot`（会话入口）、`RuntimeSession`（句柄表 + 中继节点订阅），不引入传输与协议。
 
 **Architecture:** 单默认域复用现有进程内全局 `RuntimeTopology`；`RuntimeDomain` 构造时 `Runtime::make()` 创建并持有纯运行时根锚点；每个 `RuntimeSession` 持有一个 `Runtime::make()` 中继节点作为所有远程订阅的订阅者（满足"订阅者必须是 IRuntimeObject"的既有规则），并维护会话内不透明 `RemoteObjectHandle` 映射。未来传输层把协议消息转发到 `RuntimeSession` 方法即可，本计划不实现传输。
 

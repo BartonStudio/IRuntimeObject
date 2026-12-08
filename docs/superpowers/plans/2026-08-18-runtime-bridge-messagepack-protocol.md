@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 依据 `docs/superpowers/specs/2026-08-18-runtime-bridge-messagepack-protocol-design.md` 实现 MessagePack 协议适配器 `RuntimeBridgePeer`，把传输消息映射到已实现的 `RuntimeSession`，不含真实传输层。
+**Goal:** 依据 `IObject_规则书与设计评估.md` 第 5 节的 MessagePack 协议规格实现协议适配器 `RuntimeBridgePeer`，把传输消息映射到已实现的 `RuntimeSession`，不含真实传输层。
 
 **Architecture:** 新增公共头 `include/iobject/RuntimeBridgeProtocol.hpp` 与实现 `src/RuntimeBridgeProtocol.cpp`；MessagePack 编解码使用 vendored 的 msgpack11（`ar90n/msgpack11`，两文件，编译进 IObject 静态库，include 路径 PRIVATE）。`RuntimeSession` 仅增补 `RootObject()` 与 `HasObject()` 两个小方法。测试用进程内回环：构造请求 → `dump()` → `ReceiveMessage` → 解析出站帧断言。
 
@@ -1403,7 +1403,7 @@ add_test(NAME runtime_bridge_protocol_event COMMAND test_runtime_bridge_protocol
     }
 ```
 
-说明：对象 `Release` 时被内核取消的订阅仍残留在 `subscriptions` 集合中，之后 `CancelEvent` 会返回 ok（幂等简化，与 `RuntimeSubscription::Cancel` 语义一致）；这是第一版有意从简，会记录在规格的实现记录中。
+说明：对象 `Release` 时被内核取消的订阅仍残留在 `subscriptions` 集合中，之后 `CancelEvent` 会返回 ok（幂等简化，与 `RuntimeSubscription::Cancel` 语义一致）；这是第一版有意从简，已记录在规则书第 5.3.2 节。
 
 - [ ] **Step 4: 构建并运行测试**
 
@@ -1590,7 +1590,7 @@ git commit -m "docs: add messagepack protocol loopback example"
 **Files:**
 - Modify: `IObject_规则书与设计评估.md`
 - Modify: `IObject_后续关键能力清单.md`
-- Modify: `docs/superpowers/specs/2026-08-18-runtime-bridge-messagepack-protocol-design.md`
+- Modify: `IObject_规则书与设计评估.md`（协议规格并入第 5 节）
 
 - [ ] **Step 1: 更新规则书**
 
@@ -1618,7 +1618,7 @@ MessagePack 协议适配器（`RuntimeBridgePeer`）已实现：定义了 Connec
 
 - [ ] **Step 3: 更新协议规格（实现记录）**
 
-在 `docs/superpowers/specs/2026-08-18-runtime-bridge-messagepack-protocol-design.md` 末尾追加一节：
+在 `IObject_规则书与设计评估.md` 第 5 节并入实现记录：
 
 ```markdown
 ## 10. 实现记录
@@ -1644,6 +1644,6 @@ ctest --test-dir build -C Debug --output-on-failure
 - [ ] **Step 5: Commit**
 
 ```bash
-git add IObject_规则书与设计评估.md IObject_后续关键能力清单.md docs/superpowers/specs/2026-08-18-runtime-bridge-messagepack-protocol-design.md
+git add IObject_规则书与设计评估.md IObject_后续关键能力清单.md
 git commit -m "docs: document bridge protocol adapter"
 ```

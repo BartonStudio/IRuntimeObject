@@ -1,10 +1,10 @@
 # iobject-js
 
 `IObject` 远程桥接协议（**MessagePack over WebSocket binary**）的 JS/TS 客户端。对应
-C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 10 个协议操作。服务端为权威方，本客户端
+C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 9 个协议操作。服务端为权威方，本客户端
 只能发现对象、读写数据通道、调用方法、订阅事件——不能改拓扑、不能释放对象、没有 `As<T>`。
 
-协议详情见仓库根 `docs/superpowers/specs/2026-08-18-runtime-bridge-messagepack-protocol-design.md`。
+协议详情见 `../IObject_详细设计与实现规格.md` 第 5 节。
 
 ## 安装与构建
 
