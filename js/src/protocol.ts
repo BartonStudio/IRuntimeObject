@@ -17,6 +17,7 @@ export type Op =
   | "Connect"
   | "GetChildItem"
   | "GetChildren"
+  | "Describe"
   | "ReadData"
   | "WriteData"
   | "Invoke"
@@ -26,9 +27,8 @@ export type Op =
 
 /**
  * 下行事件帧。
- * `data` 仅当事件为 `DataChannelChanged` 且服务端当次 `ReadData` 成功时存在
- * （字节快照；空字节合法，判断字段存在性而非长度）。其余事件或读取失败时不存在，
- * 客户端应回退到主动 `ReadData` 拉取。
+ * `data` 来自事件直接载荷或通道变化时的读取快照。空字节合法。
+ * 通道通知缺少快照时客户端可主动 ReadData。
  */
 export interface IObjectEvent {
   event: string;

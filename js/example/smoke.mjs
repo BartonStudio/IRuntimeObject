@@ -33,6 +33,11 @@ try {
   // 3. 定位 Echo 节点
   const echo = await root.getChildItem("Echo");
   check("GetChildItem Echo", echo.addr !== 0, `addr=${echo.addr}`);
+  const desc = await echo.describe();
+  check("Describe Echo", desc.typeId === "example.echo"
+    && desc.channels.find(c => c.name === "Version")?.read?.encoding === "utf8"
+    && desc.methods.find(m => m.name === "Echo")?.args?.type === "binary");
+  check("Describe empty root", (await root.describe()).methods.length === 0);
 
   // 4. ReadData：Version 通道
   const version = await echo.readData("Version");

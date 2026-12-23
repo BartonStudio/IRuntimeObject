@@ -4,9 +4,10 @@
 
 ## 1. 公开边界
 
-`IObject` 是 C++20 静态库。安装后有以下九个公共头：
+`IObject` 是 C++20 静态库。安装后提供以下 11 个公共头。
 
 - `<iobject/IRuntimeObject.hpp>`：对象拓扑、结构事件、`As<T>()` 查询与不透明数据通道读写契约；
+- `<iobject/ObjectDescription.hpp>` 和 `<iobject/DescriptionBuilder.hpp>` 定义[原生 Describe v1](docs/describe.md)。通过可选的 `RegisterDescription` 登记类型级描述，使用 `IRuntimeObject::Describe()` 或会话的 `Describe` 操作查询。
 - `<iobject/IRuntimeObjectPointer.hpp>`：可换绑透明指针节点契约；
 - `<iobject/Runtime.hpp>`：创建节点、承载原生对象生命周期、`TypeBuilder<T>` 类型规则及可选原生数据读写适配的门面。
 - `<iobject/RuntimeDomain.hpp>`：运行时域契约，自动持有唯一根锚点与桥接入口；
@@ -249,10 +250,10 @@ delete root;
 
 ### 5.2 会话与句柄
 
-- `RuntimeSession` 由 `RuntimeBridgeRoot::OpenSession()` 创建（根锚点不可用时返回 `nullptr`），方法对应远程端接口：`RootObject()`（根锚点句柄）、`ResolveRootChild`（对应 JS `runtime.Root.GetChildItem`）、`ResolveChild`、`ReadData`/`WriteData`、`Invoke`、`SubscribeEvent`/`CancelEvent`、`HasObject`、`Close`/`IsOpen`。
+- `RuntimeSession` 由 `RuntimeBridgeRoot::OpenSession()` 创建（根锚点不可用时返回 `nullptr`），方法对应远程端接口：`RootObject()`（根锚点句柄）、`ResolveRootChild`（对应 JS `runtime.Root.GetChildItem`）、`ResolveChild`、`GetChildren`、`Describe`、`ReadData`/`WriteData`、`Invoke`、`SubscribeEvent`/`CancelEvent`、`HasObject`、`Close`/`IsOpen`。
 - 会话为被引用对象登记 `RemoteObjectHandle`（协议中称 `addr`），取对象指针的数值形式：同一对象在任何会话中都是同一数值，经多条路径到达也返回同一句柄；未在本会话登记或已失效的数值不会被解析。句柄 `0` 是无效哨兵值：解析未命中、无效句柄参数、会话关闭后的查询均返回 `0`。对象 `Release` 或析构后句柄立即失效；会话关闭时全部句柄与订阅失效。
 - 会话经一个私有中继节点登记全部远程订阅（满足订阅者必须是 `IRuntimeObject` 的既有规则）；对象 `Release` 时远程订阅者能收到 `Released` 通知。
-- 事件消息不传输通用载荷；`DataChannelChanged` 事件在派发当次对源对象 `ReadData` 成功时携带该通道的字节快照（读失败则不带，远程端回退主动拉取）。
+- `EventPayloadData` 直接携带事件字节。通道变化事件在派发时读取源通道，读取成功则携带字节快照。两种载荷各有自己的格式，按对应的事件或通道描述解码。
 
 ### 5.3 消息协议与适配器
 
@@ -266,13 +267,14 @@ delete root;
 - `id`、`addr`、`subscription` 均为无符号整数，协议承诺不超过 2^53（JS `number` 可无损承载）；`0` 是无效哨兵，正常消息不出现。唯一例外：`MalformedMessage` 在无法从畸形请求提取 `id` 时以 `id: 0` 回应。
 - 数据通道的 `data`、`Invoke` 的 `args`/`result` 都是 MessagePack bin，框架不解释其内容；空 bin 是合法结果。
 
-#### 5.3.2 操作集（9 个）
+#### 5.3.2 操作集（10 个）
 
 | 操作 | 关键字段 | 成功响应 |
 | --- | --- | --- |
 | `Connect` | `domain` | `root`（根锚点 `addr`） |
 | `GetChildItem` | `addr`、`childId`（非空、不含 `.` 的单层名） | 回显 `childId`，返回子对象 `addr` |
 | `GetChildren` | `addr` | `children`: `[{name, addr}]` |
+| `Describe` | `addr` | `description` 为直接嵌入的 [Describe v1](docs/describe.md) 元数据 map |
 | `ReadData` | `addr`、`channel` | `data`: bin |
 | `WriteData` | `addr`、`channel`、`data`: bin | 空 |
 | `Invoke` | `addr`、`method`、`args`: bin | `result`: bin（空 bin 表示无返回值） |
@@ -320,7 +322,7 @@ delete root;
 | code | 触发场景 |
 | --- | --- |
 | `MalformedMessage` | 非 map、缺 `op`/`id`、字段类型错、超 1 MiB；能提取 `id` 则回显，否则 `id: 0` |
-| `UnknownOp` | `op` 不在上述 9 个操作内 |
+| `UnknownOp` | `op` 不在上述 10 个操作内 |
 | `DomainNotFound` | `Connect` 的 `domain` 不匹配；随后关闭连接 |
 | `SessionNotEstablished` | 握手成功前发送了其它 op |
 | `ObjectNotFound` | `childId` 未命中 |
@@ -377,7 +379,7 @@ await client.close();
 ```
 
 - `IObjectClient.connect(url, {domain, ...})` 握手成功后暴露 `root`；`domain` 必填且与服务端路由键一致。
-- `RemoteObject`：`getChildItem(name)`、`getChildren()`、`readData(channel)`、`writeData(channel, bytes)`、`invoke(method, args)`、`subscribe(type, handler)`，每次调用对应 5.3.2 节的一个操作。
+- `RemoteObject`：`getChildItem(name)`、`getChildren()`、`describe()`、`readData(channel)`、`writeData(channel, bytes)`、`invoke(method, args)`、`subscribe(type, handler)`，每次调用对应 5.3.2 节的一个操作。
 - `Subscription`：`id`、`isActive`、`cancel()`（幂等）。
 - 错误统一抛出 `IObjectError`，`err.code` 即 5.3.4 的错误码，`err.message` 只用于展示。
 - `ev.data` 可能缺失，客户端必须有 `readData` 回退路径；重连后需重新发现对象并重新订阅。
@@ -423,7 +425,7 @@ void UseExecutor(std::unique_ptr<Executor> executor);  // 换线程模型（须�
 
 远程传输同样受此约束：`WebSocketServer` 的后台 io 线程收到帧后必须经 `iobject::Post` 封回循环线程才能调用 `RuntimeBridgePeer::ReceiveMessage`；宿主若把事件循环挂到 UI 消息泵（如 WebView2 内嵌桥接），收帧本来就发生在循环线程，无需再投递。
 
-为把"靠纪律"升级为"可验证"，框架在 Debug（未定义 `NDEBUG`）下于全部公开运行时操作入口（`Connect`/`Disconnect`/`SubscribeEvent`/`SubscribeChannel`/`Publish`/`Release`/`ReadData`/`WriteData`/`Invoke`/`GetChildItem`/`GetChildren`，共 13 处）做线程亲和断言：事件循环正在运行（循环线程非空）且当前线程不是循环线程时，向 `stderr` 输出诊断并 `abort()`；循环线程为空（未 `Run`）时放行，故现有单线程同步代码零影响；Release 下断言被编译掉、零开销。
+为把"靠纪律"升级为"可验证"，框架在 Debug（未定义 `NDEBUG`）下于全部公开运行时操作入口（`Connect`/`Disconnect`/`SubscribeEvent`/`SubscribeChannel`/`Publish`/`Release`/`ReadData`/`WriteData`/`Invoke`/`GetChildItem`/`GetChildren`/`Describe`）做线程亲和断言：事件循环正在运行（循环线程非空）且当前线程不是循环线程时，向 `stderr` 输出诊断并 `abort()`；循环线程为空（未 `Run`）时放行，故现有单线程同步代码零影响；Release 下断言被编译掉、零开销。
 
 ## 7. 构建、安装与使用
 
@@ -434,7 +436,7 @@ find_package(IObject CONFIG REQUIRED)
 target_link_libraries(client PRIVATE IObject::IObject)
 ```
 
-安装内容仅包括静态库、上述九个头文件和 CMake package 配置。msgpack11、websocketpp 与 standalone Asio 已随静态库编译，使用方无需安装第三方依赖。内部工厂桥接位于 `iobject::detail`，仅为模板门面链接静态库所需，调用方不应直接依赖。
+安装内容仅包括静态库、上述 11 个头文件和 CMake package 配置。msgpack11、websocketpp 与 standalone Asio 已随静态库编译，使用方无需安装第三方依赖。内部工厂桥接位于 `iobject::detail`，仅为模板门面链接静态库所需，调用方不应直接依赖。
 
 ## 8. 当前拓扑实例与多域演进
 

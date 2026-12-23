@@ -5,6 +5,8 @@ include(CMakePackageConfigHelpers)
 
 add_library(IObject STATIC
     src/RuntimeObject.cpp
+    src/ObjectDescription.cpp
+    src/DescriptionProtocol.cpp
     src/RuntimeDomain.cpp
     src/RuntimeBridge.cpp
     src/RuntimeBridgeProtocol.cpp
@@ -63,6 +65,8 @@ install(TARGETS IObject
 )
 install(FILES
     include/iobject/IRuntimeObject.hpp
+    include/iobject/ObjectDescription.hpp
+    include/iobject/DescriptionBuilder.hpp
     include/iobject/IRuntimeObjectPointer.hpp
     include/iobject/Runtime.hpp
     include/iobject/RuntimeDomain.hpp

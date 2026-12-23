@@ -1,6 +1,7 @@
 #include <iobject/RuntimeBridgeProtocol.hpp>
 
 #include <iobject/RuntimeBridge.hpp>
+#include "DescriptionProtocol.hpp"
 
 #include <msgpack11.hpp>
 
@@ -143,6 +144,8 @@ struct RuntimeBridgePeer::Impl {
             handleGetChildItem(id, request);
         } else if (op == "GetChildren") {
             handleGetChildren(id, request);
+        } else if (op == "Describe") {
+            handleDescribe(id, request);
         } else if (op == "ReadData") {
             handleReadData(id, request);
         } else if (op == "WriteData") {
@@ -203,6 +206,20 @@ struct RuntimeBridgePeer::Impl {
                 {"addr", MsgPack(childAddr)}}));
         }
         sendMessage(okResponse(id, {{"children", MsgPack(std::move(childArray))}}));
+    }
+
+    void handleDescribe(std::uint64_t id, const MsgPack& request) {
+        std::uint64_t addr = 0;
+        if (!asUint64(request["addr"], addr) || addr == 0) {
+            sendMessage(errorResponse(id, "MalformedMessage", "缺少合法的 addr 字段"));
+            return;
+        }
+        const auto description = session->Describe(addr);
+        if (!description) {
+            sendMessage(errorResponse(id, "AddrInvalid", "addr 无效或已失效"));
+            return;
+        }
+        sendMessage(okResponse(id, {{"description", detail::encodeDescription(*description)}}));
     }
 
     void handleReadData(std::uint64_t id, const MsgPack& request) {

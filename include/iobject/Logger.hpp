@@ -13,6 +13,8 @@
 
 namespace iobject {
 
+class DescriptionBuilder;
+
 enum class LogLevel { Trace, Debug, Info, Warning, Error };
 
 /// 运行时内置日志组件。
@@ -76,6 +78,7 @@ public:
     //   - 方法 "Log"：Invoke，args 为结构化编码（见 EncodeLogMessage）
     //   - BindRuntime：框架在节点构造/析构时回调（记录自身节点）
     // =========================================================================
+    static void RegisterDescription(DescriptionBuilder& d);
     void BindRuntime(IRuntimeObject* self);
 
     bool WriteData(DataChannelView channel, ByteInput data);

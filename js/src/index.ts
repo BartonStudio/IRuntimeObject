@@ -3,6 +3,10 @@ export type { ConnectOptions } from "./client.js";
 
 export { RemoteObject } from "./remote-object.js";
 export type { ChildEntry } from "./remote-object.js";
+export type {
+  Metadata, Extensions, DataTypeDescription, DataFormat, MemberDescription,
+  ChannelDescription, MethodDescription, EventDescription, CapabilityDescription, ObjectDescription,
+} from "./description.js";
 
 export { Subscription } from "./subscription.js";
 

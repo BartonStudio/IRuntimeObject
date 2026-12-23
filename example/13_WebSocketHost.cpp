@@ -15,6 +15,16 @@ namespace {
 // 业务对象：Echo（原样回显）、Notify（触发一次通道变更事件推送）、Version 通道。
 class EchoService final {
 public:
+    static void RegisterDescription(iobject::DescriptionBuilder& d) {
+        using namespace iobject::schema;
+        d.TypeId("example.echo").Name("Echo").Summary("回显测试").Version("1");
+        d.Channel("Version", "服务版本", iobject::ChannelAccess::ReadOnly,
+                  iobject::DataFormat{"utf8", Type("string")}).notification = "DataChannelChanged";
+        const iobject::DataFormat bytes{"raw", Type("binary")};
+        d.Method("Echo", "原样回显", bytes, bytes, "query");
+        d.Method("Notify", "发布 Version 变化通知", Void(), Void(), "command");
+    }
+
     void SetNode(iobject::IRuntimeObject* node) { node_ = node; }
 
     bool ReadData(iobject::DataChannelView channel, iobject::DataReceiver receiver) const {

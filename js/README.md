@@ -1,8 +1,8 @@
 # iobject-js
 
 `IObject` 远程桥接协议（**MessagePack over WebSocket binary**）的 JS/TS 客户端。对应
-C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 9 个协议操作。服务端为权威方，本客户端
-只能发现对象、读写数据通道、调用方法、订阅事件——不能改拓扑、不能释放对象、没有 `As<T>`。
+C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 10 个协议操作。服务端为权威方，本客户端
+可以发现对象、获取[原生描述](../docs/describe.md)、读写通道、调用方法和订阅事件。拓扑、释放和 `As<T>` 由 C++ 管理。
 
 协议详情见 `../IObject_详细设计与实现规格.md` 第 5 节。
 
@@ -28,6 +28,8 @@ const client = await IObjectClient.connect("ws://127.0.0.1:9002", { domain: "iob
 
 const root = client.root;                          // 根锚点
 const echo = await root.getChildItem("Echo");      // 单层发现
+const spec = await echo.describe();                // ObjectDescription，已解码的 v1 结构
+console.log(spec.channels, spec.methods, spec.events);
 
 const version = await echo.readData("Version");    // Uint8Array
 await echo.writeData("State", bytes);
@@ -64,6 +66,7 @@ await client.close();                              // 断开即服务端隐式 C
 | --- | --- | --- |
 | `getChildItem(name)` | `GetChildItem` | `RemoteObject` |
 | `getChildren()` | `GetChildren` | `{ name, addr, object }[]` |
+| `describe()` | `Describe` | `ObjectDescription` |
 | `readData(channel)` | `ReadData` | `Uint8Array` |
 | `writeData(channel, data)` | `WriteData` | `void` |
 | `invoke(method, args)` | `Invoke` | `Uint8Array` |

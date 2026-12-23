@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ObjectDescription.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -206,6 +208,10 @@ public:
     /// Released 发生在节点内存失效前；source 仅可在当前回调中作地址身份比较，不应调用或保存。
     /// 不释放运行时节点或其承载的原生对象；调用方仍须 delete 节点。
     virtual void Release() noexcept = 0;
+
+    /// 查询只读类型描述；活动但未声明的对象返回空描述，已释放或指针未绑定时返回 nullptr。
+    /// 调用遵循对象查询的循环线程规则，返回的快照可以独立持有。
+    virtual DescriptionPtr Describe() const = 0;
 
     /// 从业务通道同步读取不透明字节数据；字节视图仅在 receiver 调用期间有效。
     /// 空数据是成功结果；空通道、空 receiver、无读取能力或已 Release 返回 false。

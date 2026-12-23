@@ -41,7 +41,9 @@
 业务对象不自己构造节点。框架按创建方式决定节点是否持有原生对象：可新建并持有、共享持有、仅借用，或从裸指针接管。`Runtime::make` 创建纯节点，`Runtime::makePointer` 创建指针节点。空输入时返回 `nullptr`，这不是错误。类型规则在类型首次被包装时初始化一次（3.1.2）。所有权按 1.1.5 处理。
 
 #### 1.1.2 业务类型保持普通类
-业务类不得继承 `IRuntimeObject` 并自行构造，也不得实现其虚函数后接入拓扑——那会绕过框架的生命周期、拓扑和事件登记规则。业务类通过可选的静态钩子接入框架能力：`ReadData`、`WriteData`、`Invoke`、`BindRuntime`、`RegisterTypes`、`kThreadSafe`。
+业务类不得继承 `IRuntimeObject` 并自行构造，也不得实现其虚函数后接入拓扑——那会绕过框架的生命周期、拓扑和事件登记规则。业务类通过可选的静态钩子接入框架能力：`ReadData`、`WriteData`、`Invoke`、`BindRuntime`、`RegisterTypes`、`RegisterDescription`、`kThreadSafe`。
+
+业务类可通过 `RegisterDescription` 声明[对象自描述](docs/describe.md)。`Describe()` 在循环线程返回类型级只读快照。查询不触发业务读写或调用，描述不授予访问权限。
 
 #### 1.1.3 Release 与 delete 是两个动作
 `Release` 解除节点全部拓扑边、事件与数据通道订阅，并同步发送一次 `Released`；不删除节点本身，也不删除原生对象，重复调用安全。`delete` 销毁节点内存并按持有策略处理原生对象；未预先 `Release` 的节点被 `delete` 时，析构执行与 `Release` 相同流程（含一次 `Released`）；先 `Release` 再 `delete` 不重复发送。
@@ -193,7 +195,7 @@
 一条消息是一个自包含的 MessagePack map；WebSocket 下一帧即一条消息；单条上限 1 MiB，超过回 `MalformedMessage` 并关闭连接。上行请求必含操作名和请求 ID，ID 由客户端自选、会话内唯一；下行响应回显 ID 并含成功标志；下行事件不含 ID，含事件名。ID、地址、订阅 ID 均不超过 2^53，`0` 是无效哨兵，唯一例外是畸形消息无法提取 ID 时以 `id: 0` 回应。数据通道和调用参数、结果都是 MessagePack bin，框架不解释内容，空 bin 合法。
 
 #### 8.2.2 操作集
-远程端只能使用九个操作：`Connect`、`GetChildItem`、`GetChildren`、`ReadData`、`WriteData`、`Invoke`、`SubscribeEvent`、`CancelEvent`、`Close`。连接后第一条必须是 `Connect`；握手前其它操作返回会话未建立。域名不匹配返回域未找到并关闭连接；重复连接返回操作失败但不关闭。取消订阅对从未存在或已显式取消的 ID 返回订阅无效；被内核自动取消的订阅仍算已登记，再取消返回成功。客户端契约是标准实现：连接后取得根地址，再执行子项解析、读写、调用、订阅和取消；错误统一携带协议错误码。
+远程端支持 `Connect`、`GetChildItem`、`GetChildren`、`Describe`、`ReadData`、`WriteData`、`Invoke`、`SubscribeEvent`、`CancelEvent`、`Close` 共 10 个操作。连接后第一条必须是 `Connect`；握手前其它操作返回会话未建立。域名不匹配返回域未找到并关闭连接；重复连接返回操作失败但不关闭。取消订阅对从未存在或已显式取消的 ID 返回订阅无效；被内核自动取消的订阅仍算已登记，再取消返回成功。客户端契约是标准实现：连接后取得根地址，再执行子项解析、读写、调用、订阅和取消；错误统一携带协议错误码。
 
 ### 8.3 事件与传输
 
@@ -272,7 +274,7 @@ Debug 构建下，全部公开运行时操作入口做断言：循环已运行�
 框架核心假定单线程访问，内部无锁。多线程并发触碰同一节点属于数据竞争；跨线程一律走 `iobject::Post`。唯一内建同步设施是各传输实现内部的封回逻辑。
 
 #### 10.2.5 错误模型
-拓扑、订阅、通道和方法调用的失败用 `bool` 或 `nullptr` 报告，不抛异常。唯一的框架异常是 `RegisterTypes` 重复登记同一目标类型。远程协议错误用错误码字符串报告。处理器异常框架不捕获，异常策略由业务负责。
+拓扑、订阅、通道和方法调用的失败用 `bool` 或 `nullptr` 报告，不抛异常。`RegisterTypes` 重复登记同一目标类型或 `RegisterDescription` 声明的描述未通过校验时，框架抛出 `std::logic_error`。远程协议错误用错误码字符串报告。处理器异常框架不捕获，异常策略由业务负责。
 
 #### 10.2.6 当前没有的能力
 以下能力当前不存在，不得假设可用：`DeleteLater` 延迟删除；属性系统；多域管理与跨域连接；本地通道缓存、变更合并和异步任务队列；协议鉴权、加密和版本号；远程初始快照、跨会话句柄复用、顺序与重复投递保证；`Invoke` 失败原因细分。

@@ -110,17 +110,20 @@ int main() {
         TEST_CHECK(errorCode(loop.getChildItem(loop.root, "Player.Decoder")) == "MalformedMessage");
         TEST_CHECK(errorCode(loop.getChildItem(loop.root, "")) == "MalformedMessage");
 
-        // GetChildren 枚举：root -> [Player, WebSocket]（按 childId 字典序；
-        // WebSocket 是 RuntimeDomain 内置的 WebSocket 服务端节点）。
+        // WebSocket 是域外的传输服务，查询描述也不应在拓扑中添加元数据节点。
+        const auto describe = [&loop](std::uint64_t addr) {
+            return loop.roundtrip(loop.request({{"op", "Describe"}, {"addr", addr}}));
+        };
+        TEST_CHECK(describe(playerAddr)["description"]["channels"].is_array());
+        TEST_CHECK(errorCode(describe(0)) == "MalformedMessage");
+        TEST_CHECK(errorCode(describe(999999)) == "AddrInvalid");
         const MsgPack rootChildren = loop.getChildren(loop.root);
         TEST_CHECK(rootChildren["ok"].bool_value());
         TEST_CHECK(rootChildren["children"].is_array());
         const MsgPack::array& rootList = rootChildren["children"].array_items();
-        TEST_CHECK(rootList.size() == 2);
+        TEST_CHECK(rootList.size() == 1);
         TEST_CHECK(rootList[0]["name"].string_value() == "Player");
         TEST_CHECK(rootList[0]["addr"].int64_value() > 0);
-        TEST_CHECK(rootList[1]["name"].string_value() == "WebSocket");
-        TEST_CHECK(rootList[1]["addr"].int64_value() > 0);
 
         // player -> [Decoder]
         const MsgPack playerChildren = loop.getChildren(playerAddr);
@@ -140,6 +143,7 @@ int main() {
         TEST_CHECK(errorCode(loop.getChildren(999999)) == "AddrInvalid");
 
         delete player;  // decoder 随 player 的拓扑解除而独立存活，稍后删除。
+        TEST_CHECK(errorCode(describe(playerAddr)) == "AddrInvalid");
     }
     delete keepAlive;
     return 0;

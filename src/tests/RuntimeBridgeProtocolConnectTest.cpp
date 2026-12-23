@@ -131,13 +131,20 @@ int main() {
         TEST_CHECK(noOp["id"].int64_value() == 7);
     }
 
-    // 7. 重复 Connect：OperationFailed。
+    // 7. 页面重载重新握手后，新会话只能描述已重新发现的对象。
     {
         Loopback loop;
-        loop.roundtrip(loop.request(1, "Connect", {{"domain", MsgPack("MainScene")}}));
+        std::unique_ptr<iobject::IRuntimeObject> child(iobject::Runtime::make());
+        TEST_CHECK(loop.domain.RootAnchor()->Connect("Child", child.get()));
+        const auto first = loop.roundtrip(loop.request(1, "Connect", {{"domain", "MainScene"}}));
+        const auto found = loop.roundtrip(loop.request(2, "GetChildItem",
+            {{"addr", first["root"]}, {"childId", "Child"}}));
+        TEST_CHECK(found["ok"].bool_value());
         const MsgPack again =
-            loop.roundtrip(loop.request(2, "Connect", {{"domain", MsgPack("MainScene")}}));
-        TEST_CHECK(errorCode(again) == "OperationFailed");
+            loop.roundtrip(loop.request(3, "Connect", {{"domain", "MainScene"}}));
+        TEST_CHECK(again["ok"].bool_value());
+        TEST_CHECK(errorCode(loop.roundtrip(loop.request(4, "Describe", {{"addr", found["addr"]}}))) == "AddrInvalid");
+        TEST_CHECK(loop.roundtrip(loop.request(5, "Describe", {{"addr", again["root"]}}))["ok"].bool_value());
     }
 
     // 8. 未知操作：UnknownOp。

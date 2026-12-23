@@ -17,9 +17,9 @@ namespace iobject {
 using RemoteObjectHandle = std::uint64_t;
 
 /// 推送给远程端的事件消息。
-/// 不传输通用事件载荷；仅当载荷可 As<DataChannelChangedEventData>() 时填充 channel。
+/// EventPayloadData 直接传输载荷字节。DataChannelChangedEventData 填充 channel。
 /// channel 非空且事件源当次 ReadData 成功时，data 携带该通道的字节快照（含合法的空字节）；
-/// 其余事件或读取失败时 data 不存在，远程端应回退到主动 ReadData 拉取。
+/// 通道快照读取失败时 data 不存在，远程端可回退到 ReadData。
 struct RemoteEventMessage {
     RemoteObjectHandle source = 0;
     RuntimeEventType type;
@@ -43,6 +43,7 @@ public:
     /// 对应 JS obj.GetChildItem(path)；handle 无效或路径未命中返回 0。
     RemoteObjectHandle ResolveChild(RemoteObjectHandle handle, const std::string& path);
 
+    DescriptionPtr Describe(RemoteObjectHandle handle) const;
     bool ReadData(RemoteObjectHandle handle, DataChannelView channel, DataReceiver receiver) const;
     bool WriteData(RemoteObjectHandle handle, DataChannelView channel, ByteInput data);
     /// 调用远程对象暴露的命名方法；handle 无效、method 为空或对象无此方法时返回 false。

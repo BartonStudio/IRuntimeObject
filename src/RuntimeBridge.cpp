@@ -146,6 +146,11 @@ RemoteObjectHandle RuntimeSession::ResolveChild(RemoteObjectHandle handle, const
     return object == nullptr ? 0 : impl_->registerObject(object->GetChildItem(path));
 }
 
+DescriptionPtr RuntimeSession::Describe(RemoteObjectHandle handle) const {
+    const auto* object = impl_->resolve(handle);
+    return object ? object->Describe() : nullptr;
+}
+
 bool RuntimeSession::ReadData(RemoteObjectHandle handle, DataChannelView channel,
                               DataReceiver receiver) const {
     IRuntimeObject* object = impl_->resolve(handle);

@@ -2,6 +2,7 @@ import type { Addr, EventHandler } from "./protocol.js";
 import type { IObjectClient } from "./client.js";
 import type { Subscription } from "./subscription.js";
 import { asBytes, asNumber } from "./values.js";
+import { parseDescription, type ObjectDescription } from "./description.js";
 
 export interface ChildEntry {
   name: string;
@@ -38,6 +39,12 @@ export class RemoteObject {
       const addr = asNumber(item.addr, "addr");
       return { name, addr, object: new RemoteObject(this.client, addr) };
     });
+  }
+
+  /** 获取类型描述。旧服务端会返回 UnknownOp，未声明描述的对象返回空集合。 */
+  async describe(): Promise<ObjectDescription> {
+    const res = await this.client.request("Describe", { addr: this.addr });
+    return parseDescription(res.description);
   }
 
   /** 同步读取数据通道，返回不透明字节。 */

@@ -2,6 +2,7 @@
 
 #include "IRuntimeObject.hpp"
 #include "IRuntimeObjectPointer.hpp"
+#include "DescriptionBuilder.hpp"
 
 #include <concepts>
 #include <functional>
@@ -20,6 +21,7 @@ struct TypeConverter {
 
 struct TypeDescription {
     std::unordered_map<std::type_index, TypeConverter> converters;
+    DescriptionPtr description;
 };
 
 /// Minimal ABI bridge for the static-library factory; callers must not depend on it.
@@ -127,6 +129,11 @@ const TypeDescription& typeDescription() {
         builder.template As<T>();
         if constexpr (requires(TypeBuilder<T>& types) { T::RegisterTypes(types); }) {
             T::RegisterTypes(builder);
+        }
+        if constexpr (requires(DescriptionBuilder& d) { T::RegisterDescription(d); }) {
+            DescriptionBuilder description;
+            T::RegisterDescription(description);
+            result.description = description.Build();
         }
         return result;
     }();

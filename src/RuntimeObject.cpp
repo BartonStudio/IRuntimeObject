@@ -331,6 +331,14 @@ public:
         releaseInternal();
     }
 
+    DescriptionPtr Describe() const override {
+        assertLoopThread();
+        if (state_ != RuntimeObjectState::Active) return nullptr;
+        if (types_ && types_->description) return types_->description;
+        static const auto empty = std::make_shared<const ObjectDescription>();
+        return empty;
+    }
+
     bool ReadData(DataChannelView channel, DataReceiver receiver) const override {
         if (!threadSafe_) assertLoopThread();
         if (state_ != RuntimeObjectState::Active || channel.empty() || !receiver || !readData_) {
@@ -604,6 +612,7 @@ public:
     }
     void Publish(RuntimeEventTypeView t, IRuntimeObject* data, bool destroy) override { if (target_) target_->Publish(t, data, destroy); else if (destroy) delete data; }
     void Release() noexcept override { Unbind(); released_ = true; }
+    DescriptionPtr Describe() const override { return target_ ? target_->Describe() : nullptr; }
     bool ReadData(DataChannelView c, DataReceiver r) const override { return target_ ? target_->ReadData(c, std::move(r)) : false; }
     bool WriteData(DataChannelView c, ByteInput d) override { return target_ ? target_->WriteData(c, d) : false; }
     bool Invoke(MethodView m, ByteInput a, DataReceiver r) override { return target_ ? target_->Invoke(m, a, std::move(r)) : false; }

@@ -1,4 +1,5 @@
 #include <iobject/Logger.hpp>
+#include <iobject/DescriptionBuilder.hpp>
 
 #include <cstdio>
 #include <span>
@@ -90,6 +91,16 @@ void Logger::BindRuntime(IRuntimeObject* self) {
 // =============================================================================
 // IObject 集成实现：状态（日志等级）走 data channel
 // =============================================================================
+void Logger::RegisterDescription(DescriptionBuilder& d) {
+    d.TypeId("iobject.logger").Name("Logger").Summary("运行时日志").Version("1");
+    auto level = schema::Type("uint8");
+    level.Range(0, 4);
+    level.enumValues = {{"0", "Trace"}, {"1", "Debug"}, {"2", "Info"}, {"3", "Warning"}, {"4", "Error"}};
+    d.Channel("Level", "日志级别阈值（单字节）", ChannelAccess::ReadWrite, DataFormat{"raw", level});
+    d.Method("Log", "写入日志，格式见 EncodeLogMessage",
+             DataFormat{"iobject.log.v1", schema::Type("binary")}, schema::Void(), "command");
+}
+
 bool Logger::WriteData(DataChannelView channel, ByteInput data) {
     if (channel == "Level") {
         if (data.size() < 1) {
