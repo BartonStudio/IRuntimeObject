@@ -20,6 +20,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test tests/subscribe-channel.mjs",
     "smoke": "node example/smoke.mjs"
   },
   "dependencies": {

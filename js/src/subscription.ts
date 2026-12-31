@@ -1,7 +1,7 @@
 import type { SubscriptionId } from "./protocol.js";
 import type { IObjectClient } from "./client.js";
 
-/** 事件订阅句柄：`cancel()` 幂等解除订阅。 */
+/** 通道和事件的订阅句柄：`cancel()` 幂等解除订阅。 */
 export class Subscription {
   private active = true;
 

@@ -1,4 +1,4 @@
-import type { Addr, EventHandler } from "./protocol.js";
+import { SubscribeFlags, type Addr, type ChannelHandler, type EventHandler } from "./protocol.js";
 import type { IObjectClient } from "./client.js";
 import type { Subscription } from "./subscription.js";
 import { asBytes, asNumber } from "./values.js";
@@ -62,6 +62,12 @@ export class RemoteObject {
   async invoke(method: string, args: Uint8Array): Promise<Uint8Array> {
     const res = await this.client.request("Invoke", { addr: this.addr, method, args });
     return asBytes(res.result, "result");
+  }
+
+  /** 默认先交付当前字节，再交付该通道的变化。首次读取失败会拒绝订阅。 */
+  subscribeChannel(channel: string, handler: ChannelHandler,
+                   flags: SubscribeFlags = SubscribeFlags.Default): Promise<Subscription> {
+    return this.client.subscribeChannel(this.addr, channel, handler, flags);
   }
 
   /** 订阅对象事件，返回可取消句柄。 */

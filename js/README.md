@@ -1,7 +1,7 @@
 # iobject-js
 
 `IObject` 远程桥接协议（**MessagePack over WebSocket binary**）的 JS/TS 客户端。对应
-C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 10 个协议操作。服务端为权威方，本客户端
+C++ 侧 `RuntimeSession` + `RuntimeBridgePeer` 的 11 个协议操作。服务端为权威方，本客户端
 可以发现对象、获取[原生描述](../docs/describe.md)、读写通道、调用方法和订阅事件。拓扑、释放和 `As<T>` 由 C++ 管理。
 
 协议详情见 `../IObject_详细设计与实现规格.md` 第 5 节。
@@ -21,7 +21,7 @@ pnpm typecheck    # 仅类型检查
 ## 快速上手
 
 ```ts
-import { IObjectClient, utf8Encode, utf8Decode } from "iobject-js";
+import { IObjectClient, SubscribeFlags, utf8Encode, utf8Decode } from "iobject-js";
 
 // 连接 + 握手（domain 必须与服务端一致）
 const client = await IObjectClient.connect("ws://127.0.0.1:9002", { domain: "iobject" });
@@ -35,7 +35,15 @@ const version = await echo.readData("Version");    // Uint8Array
 await echo.writeData("State", bytes);
 const out = await echo.invoke("Echo", utf8Encode("hi")); // Uint8Array
 
-// 订阅事件（信号）：DataChannelChanged 会自带 data 快照
+// 默认先接收当前值，再接收该通道的变化。无需另行 readData。
+const current = await echo.subscribeChannel("State", data => console.log(utf8Decode(data)));
+await current.cancel();
+
+// 只接收后续变化
+const later = await echo.subscribeChannel("State", data => console.log(data), SubscribeFlags.None);
+await later.cancel();
+
+// 普通事件订阅只接收后续事件
 const sub = await echo.subscribe("DataChannelChanged", (ev) => {
   console.log(ev.channel, ev.data);                // ev.data 可选，无则回退 readData 拉取
 });
@@ -70,7 +78,16 @@ await client.close();                              // 断开即服务端隐式 C
 | `readData(channel)` | `ReadData` | `Uint8Array` |
 | `writeData(channel, data)` | `WriteData` | `void` |
 | `invoke(method, args)` | `Invoke` | `Uint8Array` |
+| `subscribeChannel(channel, handler, flags?)` | `SubscribeChannel` | `Promise<Subscription>` |
 | `subscribe(type, handler)` | `SubscribeEvent` | `Promise<Subscription>` |
+
+### 通道订阅标志
+
+`SubscribeFlags.Default` 当前等于 `SubscribeFlags.SyncOnInit`（位 0）。传入标志会替换默认组合，位标志可用 `|` 组合。`SubscribeFlags.None` 是有效的零值。未知位或非法类型会被拒绝。
+
+`handler` 接收 `Uint8Array`。默认订阅会在 Promise 成功返回前调用一次回调，初值在订阅响应中返回。此时不要在回调里依赖还未赋值的订阅句柄。合法的零字节仍会回调。初值读取失败时服务端拒绝订阅，初始回调同步抛错时 SDK 取消订阅并拒绝 Promise。后续只投递指定通道成功读取的变化。重新订阅会再次按标志处理初值。
+
+服务端须支持 `SubscribeChannel`，旧服务端会返回 `UnknownOp`。普通 `subscribe("DataChannelChanged", handler)` 保留跨通道的事件通知语义，不主动补发。
 
 ### `Subscription`
 

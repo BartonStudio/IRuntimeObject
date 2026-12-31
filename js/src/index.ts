@@ -13,7 +13,9 @@ export { Subscription } from "./subscription.js";
 export { IObjectError, ErrorCodes } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
 
+export { SubscribeFlags } from "./protocol.js";
 export type {
+  ChannelHandler,
   Addr,
   SubscriptionId,
   RequestId,

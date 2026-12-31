@@ -29,6 +29,12 @@ struct RemoteEventMessage {
 
 using RemoteEventCallback = std::function<void(const RemoteEventMessage&)>;
 
+/// id 为零表示失败。initial 无值表示未请求初始同步，空字节仍是有效快照。
+struct RemoteChannelSubscription {
+    std::uint64_t id = 0;
+    std::optional<std::vector<std::uint8_t>> initial;
+};
+
 /// 一个远程连接对应一个会话；方法逐一对应 JS 端接口，未来传输层把协议消息转发到这里。
 /// 会话不是线程安全的：与框架其余部分一样假定单线程事件循环。
 class RuntimeSession final {
@@ -57,6 +63,11 @@ public:
     /// 回调在 C++ 事件同步派发期间执行，不得向框架抛出异常。
     std::uint64_t SubscribeEvent(RemoteObjectHandle handle, RuntimeEventTypeView type,
                                  RemoteEventCallback callback);
+    /// 只监听指定通道。初值随结果返回，回调接收后续成功读取的快照。
+    RemoteChannelSubscription SubscribeChannel(RemoteObjectHandle handle, DataChannelView channel,
+                                               RemoteEventCallback callback,
+                                               SubscribeFlags flags = SubscribeFlags::Default);
+    /// 事件和通道共用会话内的订阅 ID。
     void CancelEvent(std::uint64_t subscriptionId) noexcept;
 
     /// 关闭会话：全部句柄与订阅立即失效；幂等。

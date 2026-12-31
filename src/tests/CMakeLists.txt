@@ -2,6 +2,10 @@ add_executable(test_smoke SmokeTest.cpp)
 target_link_libraries(test_smoke PRIVATE IObject::IObject)
 add_test(NAME smoke COMMAND test_smoke)
 
+add_executable(test_subscribe_channel SubscribeChannelTest.cpp)
+target_link_libraries(test_subscribe_channel PRIVATE IObject::IObject)
+add_test(NAME subscribe_channel COMMAND test_subscribe_channel)
+
 add_executable(test_description DescriptionTest.cpp)
 target_link_libraries(test_description PRIVATE IObject::IObject)
 target_include_directories(test_description PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/msgpack11)

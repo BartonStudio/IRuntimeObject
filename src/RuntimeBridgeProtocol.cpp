@@ -6,6 +6,7 @@
 #include <msgpack11.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <set>
 #include <string>
 #include <utility>
@@ -154,6 +155,8 @@ struct RuntimeBridgePeer::Impl {
             handleInvoke(id, request);
         } else if (op == "SubscribeEvent") {
             handleSubscribeEvent(id, request);
+        } else if (op == "SubscribeChannel") {
+            handleSubscribeChannel(id, request);
         } else if (op == "CancelEvent") {
             handleCancelEvent(id, request);
         } else if (op == "Close") {
@@ -330,6 +333,50 @@ struct RuntimeBridgePeer::Impl {
         *subscriptionCell = subscription;
         subscriptions.insert(subscription);
         sendMessage(okResponse(id, {{"subscription", MsgPack(subscription)}}));
+    }
+
+    void handleSubscribeChannel(std::uint64_t id, const MsgPack& request) {
+        std::uint64_t addr = 0;
+        std::string channel;
+        std::uint64_t bits = static_cast<std::uint32_t>(SubscribeFlags::Default);
+        const bool hasFlags = request.object_items().count("flags") != 0;
+        if (!asUint64(request["addr"], addr) || !addr || !asString(request["channel"], channel) || channel.empty()
+            || (hasFlags && !asUint64(request["flags"], bits)) || bits > (std::numeric_limits<std::uint32_t>::max)()
+            || !IsValidSubscribeFlags(static_cast<SubscribeFlags>(bits))) {
+            sendMessage(errorResponse(id, "MalformedMessage", "通道订阅的 addr、channel 或 flags 无效"));
+            return;
+        }
+        if (!session->HasObject(addr)) {
+            sendMessage(errorResponse(id, "AddrInvalid", "addr 无效或已失效"));
+            return;
+        }
+
+        // A ReadData hook can publish reentrantly. Do not emit a subscription=0
+        // event or let a change overtake the response carrying the initial value.
+        struct Delivery {
+            std::uint64_t id = 0;
+            std::vector<RemoteEventMessage> pending;
+        };
+        auto delivery = std::make_shared<Delivery>();
+        auto result = session->SubscribeChannel(addr, channel,
+            [this, delivery](const RemoteEventMessage& message) {
+                if (delivery->id) sendEventFrame(message, delivery->id);
+                else delivery->pending.push_back(message);
+            }, static_cast<SubscribeFlags>(bits));
+        if (!result.id) {
+            sendMessage(errorResponse(id, "OperationFailed", "通道订阅或初始读取失败"));
+            return;
+        }
+        subscriptions.insert(result.id);
+        MsgPack::object fields{{"subscription", MsgPack(result.id)}};
+        if (result.initial) fields.emplace("data", MsgPack(std::move(*result.initial)));
+        sendMessage(okResponse(id, std::move(fields)));
+        delivery->id = result.id;
+        for (const auto& message : delivery->pending) {
+            if (!subscriptions.contains(result.id)) break;
+            sendEventFrame(message, result.id);
+        }
+        delivery->pending.clear();
     }
 
     void handleCancelEvent(std::uint64_t id, const MsgPack& request) {

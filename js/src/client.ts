@@ -1,7 +1,9 @@
 import { decode, encode } from "@msgpack/msgpack";
 
+import { SubscribeFlags } from "./protocol.js";
 import type {
   Addr,
+  ChannelHandler,
   EventHandler,
   IObjectEvent,
   Op,
@@ -18,7 +20,7 @@ import {
   type WebSocketCtor,
   type WebSocketLike,
 } from "./transport.js";
-import { asNumber } from "./values.js";
+import { asBytes, asNumber } from "./values.js";
 
 export interface ConnectOptions {
   /** 连接对应的域名；须与服务端构造 RuntimeBridgePeer 时传入的 domain 一致。 */
@@ -147,7 +149,35 @@ export class IObjectClient {
 
   /** 订阅事件，返回可取消句柄。 */
   async subscribe(addr: Addr, type: string, handler: EventHandler): Promise<Subscription> {
-    const res = await this.request("SubscribeEvent", { addr, type });
+    return this.sendRequest("SubscribeEvent", { addr, type }, res => this.bindSubscription(res, handler));
+  }
+
+  /** 首次值和订阅 ID 来自同一个响应。普通事件仍由 subscribe() 处理。 */
+  async subscribeChannel(addr: Addr, channel: string, handler: ChannelHandler,
+                         flags: SubscribeFlags = SubscribeFlags.Default): Promise<Subscription> {
+    if (!channel || typeof channel !== "string" || typeof handler !== "function" ||
+        !Number.isInteger(flags) || flags < 0 || flags > 0xffffffff || (flags & ~SubscribeFlags.SyncOnInit)) {
+      throw new IObjectError("MalformedMessage", "通道名、回调或订阅标志无效");
+    }
+    return this.sendRequest("SubscribeChannel", { addr, channel, flags }, res => {
+      const sub = this.bindSubscription(res, event => {
+        if (event.addr === addr && event.event === "DataChannelChanged" &&
+            event.channel === channel && event.data !== undefined) handler(event.data);
+      });
+      if (flags & SubscribeFlags.SyncOnInit) {
+        try {
+          handler(asBytes(res.data, "data"));
+        } catch (error) {
+          // No handle will reach the caller. Drop the handler and cancel remotely.
+          void sub.cancel().catch(() => undefined);
+          throw error;
+        }
+      }
+      return sub;
+    });
+  }
+
+  private bindSubscription(res: Frame, handler: EventHandler): Subscription {
     const subscription = asNumber(res.subscription, "subscription");
     if (subscription === 0) {
       throw new IObjectError("OperationFailed", "订阅失败");
@@ -175,12 +205,18 @@ export class IObjectClient {
 
   /** 低层请求入口：编码信封 -> 发送 -> 按 id 关联响应；超时未响应则 reject（默认 10s）。 */
   async request(op: Op, fields: Record<string, unknown> = {}, timeoutMs = 10_000): Promise<Frame> {
+    return this.sendRequest(op, fields, value => value, timeoutMs);
+  }
+
+  // Bind subscriptions in the response dispatch itself. A transport may deliver
+  // the next event before a promise continuation gets to register the handler.
+  private sendRequest<T>(op: Op, fields: Frame, accept: (frame: Frame) => T, timeoutMs = 10_000): Promise<T> {
     if (this.closed) {
       throw new IObjectError("SessionNotEstablished", "会话未建立或已关闭");
     }
     const id = this.nextId++;
     const message: Record<string, unknown> = { id, op, ...fields };
-    return new Promise<Frame>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
@@ -194,7 +230,11 @@ export class IObjectClient {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve(value);
+          try {
+            resolve(accept(value));
+          } catch (error) {
+            reject(error);
+          }
         },
         reject: (reason) => {
           if (settled) return;

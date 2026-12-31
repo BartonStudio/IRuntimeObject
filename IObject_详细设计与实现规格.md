@@ -38,7 +38,7 @@ MessagePack 编解码由 vendored 的 msgpack11（`third_party/msgpack11/`，MIT
 | `RuntimeBridgePeer` | MessagePack 协议适配器，把一个传输连接映射到一个会话。 |
 | `domain` | 域路由键，客户端 `Connect` 时用它握手；不是鉴权口令或服务类型。由集成方在构造 `WebSocketServer`（`BindDomain`）或 `RuntimeBridgePeer` 时指定。 |
 | MessagePack 帧 | 一条自包含的 MessagePack map 文档；WebSocket 下一帧即一条消息。通道字节用 bin 类型原样传输。 |
-| `subscription` | 远程事件订阅 ID，无符号整数；事件帧凭它精确分发，`CancelEvent` 凭它取消订阅。 |
+| `subscription` | 远程事件和通道订阅 ID，无符号整数；事件帧凭它精确分发，`CancelEvent` 凭它取消订阅。 |
 | `WebSocketServer` | 静态库内置的系统级 WebSocket 传输服务，不是域的成员、也不是对象树节点；按 `domain` 路由到各域的 `BridgeRoot()`。 |
 | 远程客户端 | 只消费第 5.3 节协议的进程外程序，例如 `iobject-js`、Python 调试工具；不能改拓扑、不能释放对象、没有 `As<T>()`。 |
 | `Executor` | 线程模型的统一抽象：保证已投递任务串行执行；业务代码不依赖具体模型。 |
@@ -61,7 +61,7 @@ MessagePack 编解码由 vendored 的 msgpack11（`third_party/msgpack11/`，MIT
 
 ### 3.0 运行时调用栈与物理删除时机
 
-当前框架的事件、拓扑操作和数据通道均为同步调用，并允许在回调中重入其他运行时操作。一次最外层 `Publish`、`Connect`、`Disconnect`、`ReadData`、`WriteData` 或 `Invoke`，连同其同步触发的事件、数据回调、`SubscribeChannel` 传播及嵌套调用，共同构成一个运行时调用范围。
+当前框架的事件、拓扑操作和数据通道均为同步调用，并允许在回调中重入其他运行时操作。一次最外层 `Publish`、`SubscribeChannel`、`Connect`、`Disconnect`、`ReadData`、`WriteData` 或 `Invoke`，连同其同步触发的事件、数据回调、`SubscribeChannel` 传播及嵌套调用，共同构成一个运行时调用范围。
 
 运行时调用范围尚未返回时，不得直接物理 `delete` 可能仍被本次调用访问的 `IRuntimeObject` 节点。特别是事件处理器、`ReadData` 接收器、原生对象的 `WriteData` / `Invoke` 实现、拓扑事件回调和同步传播过程中，都不应删除当前或相关拓扑/同步组成员；否则快照中的非拥有指针可能立即变成悬垂指针，导致未定义行为或同步只完成部分成员。
 
@@ -145,22 +145,20 @@ object->Publish(
 
 ### 3.4 数据通道订阅
 
-`SubscribeChannel` 是已实现的本地、同步、无初始快照的通道同步关系。它有三种等价入口，均返回可移动、不可复制的 `RuntimeSubscription`：
+`SubscribeChannel` 的三个本地入口共享可选的末尾参数 `SubscribeFlags flags = SubscribeFlags::Default`，均返回需要持有的 `RuntimeSubscription`。以下示例分别演示三种入口。
 
 ```cpp
-// 当前对象是 target，源与目标通道同名。
-target->SubscribeChannel(source, channel);
-
-// 当前对象是 target，允许将源通道映射到另一目标通道。
-target->SubscribeChannel(source, sourceChannel, targetChannel);
-
-// 不以某一端作为调用者的公共形式。
-iobject::SubscribeChannel(source, sourceChannel, target, targetChannel);
+auto local = target->SubscribeChannel(source, channel);
+auto mapped = target->SubscribeChannel(source, sourceChannel, targetChannel, iobject::SubscribeFlags::None);
+auto link = iobject::SubscribeChannel(source, sourceChannel, other, targetChannel,
+                                      iobject::SubscribeFlags::SyncOnInit);
 ```
 
-建立订阅只登记关系，绝不读取、写入或执行初始同步。源、目标、任一通道为空，端点已 `Release()`、析构、失效或不在同一运行时拓扑时，返回失效句柄。`IRuntimeObjectPointer` 作为 source 或 target 时仅在建立调用的当次解引用；之后 `Bind()`、`Unbind()` 或换绑均不会迁移已建立关系。
+`SubscribeFlags` 的底层类型是 `std::uint32_t`，支持 `|`、`&`、`|=` 和 `&=`。`Default` 当前等于 `SyncOnInit`（位 0），`None`（零）只登记关系。未知位、空端点、空通道、失效端点或跨拓扑调用返回失效句柄。指针端点只解引用一次，之后换绑不迁移已有订阅。
 
-通道同步只识别规范的变化通知：事件类型必须精确为 `RuntimeEventTypes::DataChannelChanged`，`event.data` 必须非空且 `event.data->As<DataChannelChangedEventData>()` 成功，并且事件源和载荷中的 `channel` 必须分别精确匹配登记的源对象与源通道。其他事件、空或错误载荷、以及通道不匹配均被静默忽略，不影响普通事件订阅。
+启用 `SyncOnInit` 时，先登记订阅，再沿新关系执行一次下述同步。源对象不广播，目标写入成功后通知下游。初始分支失败时解除新订阅并返回失效句柄，异常由句柄析构清理后继续传播。空字节是有效数据。迁移旧代码时，若初始化期间只需登记关系，应显式传入 `SubscribeFlags::None`。本次虚函数签名变更要求重新编译 C++ 依赖方。
+
+后续同步只识别规范的变化通知通道同步只识别规范的变化通知：事件类型必须精确为 `RuntimeEventTypes::DataChannelChanged`，`event.data` 必须非空且 `event.data->As<DataChannelChangedEventData>()` 成功，并且事件源和载荷中的 `channel` 必须分别精确匹配登记的源对象与源通道。其他事件、空或错误载荷、以及通道不匹配均被静默忽略，不影响普通事件订阅。
 
 每一条匹配关系在当前调用栈内依次执行“源 `ReadData` → 接收器恰好一次 → 目标 `WriteData`”。读取失败、接收器不是恰好一次、写入失败、端点在过程中 `Release` / 析构 / 失效，都会静默停止该分支。只有这三步都成功后，框架才会自动向目标发布带目标通道的规范 `DataChannelChanged`，使下游订阅继续同步；这项自动发布仅属于 `SubscribeChannel` 的成功同步过程，业务直接调用 `WriteData` 后仍须自行 `Publish` 变化事件。
 
@@ -194,12 +192,12 @@ bool Invoke(iobject::MethodView method,
 
 ### 3.6 数据通道后续演进（未来设计）
 
-当前本地同步保持同步、逐次、无状态：一次变化会立即读取源通道并写入目标，不保存字节、不压缩连续变化，也不向后台提交任务。以下能力尚未实现；`SubscribeChannel` 只是未来远程能力可复用的本地基础：
+当前本地同步保持同步、逐次、无状态：一次变化会立即读取源通道并写入目标，不保存字节、不压缩连续变化，也不向后台提交任务。以下能力仍未实现。
 
-- **通道缓存**：为对象与通道保存最近一次成功读取的字节副本。它可供新订阅关系取得初始快照、在短暂不可读或远端断线时使用最后有效值，并让一次读取服务多个目标；同时必须定义内存上限、缓存失效与对象 `Release` 后的清理规则。
+- **通道缓存**：为对象与通道保存最近一次成功读取的字节副本。它可在短暂不可读或远端断线时提供最后有效值，并让一次读取服务多个目标；同时必须定义内存上限、缓存失效与对象 `Release` 后的清理规则。
 - **变更合并**：将同一对象、同一通道在一个未来事件循环批次内的多次连续变化压缩为最终状态，降低高频状态同步的读取、复制和写入开销。合并会丢失中间状态，因此只适用于状态快照，不能默认用于每次操作都必须可见的命令、日志或交易类通道。
 - **异步任务队列**：把通道读取、写入和传播从当前发布调用栈延后到未来事件循环执行。它是控制长传播链、支持合并、优先级、跨线程与 `deleteLater()` 安全析构的基础；引入后必须明确执行顺序、可见时机、任务取消、失败与源/目标在任务执行前 `Release` 的行为。
-- **远程传输与桥接**：远程代理、稳定对象身份映射与全局对象路径仍未实现；已实现的远程能力见第 5 节（域、会话、MessagePack 协议与内置 WebSocket 传输）。当前传输不做初始快照、不保证跨会话复用句柄，也没有顺序保证、重复投递、双向回环或权限语义；新增 Socket、共享内存、串口等载体时应沿用第 5.3 节协议与第 5.4 节的接入点，不能把本地 `SubscribeChannel` 的语义直接当成远程能力。
+- **远程传输与桥接**：远程代理、稳定对象身份映射与全局对象路径仍未实现；已实现的远程能力见第 5 节（域、会话、MessagePack 协议与内置 WebSocket 传输）。通道订阅已支持首个快照。当前传输不保证跨会话复用句柄，也没有顺序保证、重复投递、双向回环或权限语义；新增 Socket、共享内存、串口等载体时应沿用第 5.3 节协议与第 5.4 节的接入点，不能把本地 `SubscribeChannel` 的语义直接当成远程能力。
 
 ## 4. 拓扑规则与事件
 
@@ -250,7 +248,7 @@ delete root;
 
 ### 5.2 会话与句柄
 
-- `RuntimeSession` 由 `RuntimeBridgeRoot::OpenSession()` 创建（根锚点不可用时返回 `nullptr`），方法对应远程端接口：`RootObject()`（根锚点句柄）、`ResolveRootChild`（对应 JS `runtime.Root.GetChildItem`）、`ResolveChild`、`GetChildren`、`Describe`、`ReadData`/`WriteData`、`Invoke`、`SubscribeEvent`/`CancelEvent`、`HasObject`、`Close`/`IsOpen`。
+- `RuntimeSession` 由 `RuntimeBridgeRoot::OpenSession()` 创建（根锚点不可用时返回 `nullptr`），方法对应远程端接口：`RootObject()`（根锚点句柄）、`ResolveRootChild`（对应 JS `runtime.Root.GetChildItem`）、`ResolveChild`、`GetChildren`、`Describe`、`ReadData`/`WriteData`、`Invoke`、`SubscribeEvent`/`SubscribeChannel`/`CancelEvent`、`HasObject`、`Close`/`IsOpen`。
 - 会话为被引用对象登记 `RemoteObjectHandle`（协议中称 `addr`），取对象指针的数值形式：同一对象在任何会话中都是同一数值，经多条路径到达也返回同一句柄；未在本会话登记或已失效的数值不会被解析。句柄 `0` 是无效哨兵值：解析未命中、无效句柄参数、会话关闭后的查询均返回 `0`。对象 `Release` 或析构后句柄立即失效；会话关闭时全部句柄与订阅失效。
 - 会话经一个私有中继节点登记全部远程订阅（满足订阅者必须是 `IRuntimeObject` 的既有规则）；对象 `Release` 时远程订阅者能收到 `Released` 通知。
 - `EventPayloadData` 直接携带事件字节。通道变化事件在派发时读取源通道，读取成功则携带字节快照。两种载荷各有自己的格式，按对应的事件或通道描述解码。
@@ -267,7 +265,7 @@ delete root;
 - `id`、`addr`、`subscription` 均为无符号整数，协议承诺不超过 2^53（JS `number` 可无损承载）；`0` 是无效哨兵，正常消息不出现。唯一例外：`MalformedMessage` 在无法从畸形请求提取 `id` 时以 `id: 0` 回应。
 - 数据通道的 `data`、`Invoke` 的 `args`/`result` 都是 MessagePack bin，框架不解释其内容；空 bin 是合法结果。
 
-#### 5.3.2 操作集（10 个）
+#### 5.3.2 操作集（11 个）
 
 | 操作 | 关键字段 | 成功响应 |
 | --- | --- | --- |
@@ -279,7 +277,8 @@ delete root;
 | `WriteData` | `addr`、`channel`、`data`: bin | 空 |
 | `Invoke` | `addr`、`method`、`args`: bin | `result`: bin（空 bin 表示无返回值） |
 | `SubscribeEvent` | `addr`、`type` | `subscription` |
-| `CancelEvent` | `subscription` | 空（幂等） |
+| `SubscribeChannel` | `addr`、`channel`、可选 `flags` | `subscription`，启用首推时另有 `data`（bin） |
+| `CancelEvent` | `subscription` | 空，事件与通道共用 |
 | `Close` | 无 | 空，随后服务端关闭会话与连接 |
 
 一次典型往返：
@@ -298,9 +297,11 @@ delete root;
 - 连接后第一条必须是 `Connect`；握手前其它 op 回 `SessionNotEstablished`。域名由集成方在构造 `WebSocketServer`（`BindDomain`）或 `RuntimeBridgePeer` 时传入（`RuntimeDomain` 本身没有名字属性）；请求域名不匹配回 `DomainNotFound` 并关闭连接；重复 `Connect` 回 `OperationFailed` 但不关闭连接。
 - `addr` 必须经 `Connect` 或 `GetChildItem`/`GetChildren` 在本会话登记后才可用；未登记、已失效或属于别的会话的数值均不接受。
 - `childId` 为空或含 `.` 回 `MalformedMessage`，名称未命中回 `ObjectNotFound`。
-- `ReadData`/`WriteData`/`Invoke`/`SubscribeEvent` 先查 `addr` 有效性，无效回 `AddrInvalid`；有效但对象拒绝、通道未知或方法不存在回 `OperationFailed`。
+- `ReadData`/`WriteData`/`Invoke`/`SubscribeEvent`/`SubscribeChannel` 先查 `addr` 有效性，无效回 `AddrInvalid`；有效但对象拒绝、通道未知或方法不存在回 `OperationFailed`。
 - `Invoke` 不自动发布事件；命令引发的状态变化由业务显式 `Publish(RuntimeEventTypes::DataChannelChanged, ...)` 完成，客户端观察结果要么经 `result`、要么经订阅的事件。
 - `CancelEvent` 对从未存在或已显式取消的 ID 回 `SubscriptionInvalid`；对象 `Release` 时被内核自动取消的订阅仍算已登记，再次取消回 ok（幂等从简）。
+
+- `SubscribeChannel` 按对象与通道名过滤，默认 `flags=1`，显式 `0` 只接收后续变化。标志须为不含未知位的 uint32，通道名不得为空，否则返回 `MalformedMessage`。初值读取失败时撤销新订阅并返回 `OperationFailed`。初值与订阅 ID 位于同一响应，首次读取期间重入产生的更新在响应后发送。后续只推送读取成功的 `DataChannelChanged`。普通 `SubscribeEvent` 保持原语义。
 
 #### 5.3.3 事件下行帧
 
@@ -310,7 +311,7 @@ delete root;
 
 - `event` 是与 C++ 侧完全一致的事件类型字符串（内置常量或业务自定义）；`subscription` 供客户端精确分发；`addr` 是事件源对象。
 - `channel` 始终存在，仅 `DataChannelChanged` 为非空通道名，其余事件为空字符串。
-- `data` 可选：`DataChannelChanged` 在派发当次对源对象 `ReadData` 该通道成功时携带字节快照；空 bin 合法，应判断字段存在性而非长度。读失败或其它事件类型不携带，客户端须回退主动 `ReadData`。判定规则见 5.2 末条。
+- 普通事件订阅的 `data` 可选。`DataChannelChanged` 在派发当次对源对象 `ReadData` 该通道成功时携带字节快照；空 bin 合法，应判断字段存在性而非长度。读失败或其它事件类型不携带，客户端须回退主动 `ReadData`。判定规则见 5.2 末条。
 - 没有订阅者的事件不产生任何帧；通用事件载荷不传输。对象 `Release` 时订阅者收到 `Released` 帧（`channel` 为空），此后该 `addr` 的一切操作回 `AddrInvalid`。
 
 #### 5.3.4 错误
@@ -322,7 +323,7 @@ delete root;
 | code | 触发场景 |
 | --- | --- |
 | `MalformedMessage` | 非 map、缺 `op`/`id`、字段类型错、超 1 MiB；能提取 `id` 则回显，否则 `id: 0` |
-| `UnknownOp` | `op` 不在上述 10 个操作内 |
+| `UnknownOp` | `op` 不在上述 11 个操作内 |
 | `DomainNotFound` | `Connect` 的 `domain` 不匹配；随后关闭连接 |
 | `SessionNotEstablished` | 握手成功前发送了其它 op |
 | `ObjectNotFound` | `childId` 未命中 |

@@ -141,7 +141,7 @@ int main() {
                 toText(event["data"]).c_str());
     loop.call({{"op", MsgPack("CancelEvent")}, {"subscription", MsgPack(lampSub)}});
 
-    // 6. 通道同步：C++ 侧建立 Mirror 跟随 Lamp 的 State（本地能力，协议无此 op），
+    // 6. 通道同步：C++ 侧建立 Mirror 跟随 Lamp 的 State（本地通道映射），
     //    远程订阅 Mirror 的事件；同步传播后远程收到的是 Mirror 的变化通知。
     iobject::IRuntimeObject* mirror = iobject::Runtime::make<Lamp>();
     loop.domain.RootAnchor()->Connect("Mirror", mirror);

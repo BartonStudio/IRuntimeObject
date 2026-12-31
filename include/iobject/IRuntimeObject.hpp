@@ -29,6 +29,31 @@ using RuntimeEventType = std::string;
 using RuntimeEventTypeView = std::string_view;
 using DataChannel = std::string;
 using DataChannelView = std::string_view;
+
+/// 仅用于通道订阅。None 仍接收后续变化，Default 是省略参数时的组合。
+enum class SubscribeFlags : std::uint32_t {
+    None = 0,
+    SyncOnInit = 1u << 0,
+    Default = SyncOnInit,
+};
+
+constexpr SubscribeFlags operator|(SubscribeFlags a, SubscribeFlags b) noexcept {
+    return static_cast<SubscribeFlags>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+}
+constexpr SubscribeFlags operator&(SubscribeFlags a, SubscribeFlags b) noexcept {
+    return static_cast<SubscribeFlags>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+}
+constexpr SubscribeFlags& operator|=(SubscribeFlags& a, SubscribeFlags b) noexcept {
+    return a = a | b;
+}
+constexpr SubscribeFlags& operator&=(SubscribeFlags& a, SubscribeFlags b) noexcept {
+    return a = a & b;
+}
+
+constexpr bool IsValidSubscribeFlags(SubscribeFlags flags) noexcept {
+    constexpr auto supported = SubscribeFlags::SyncOnInit;
+    return (flags & supported) == flags;
+}
 using Method = std::string;
 using MethodView = std::string_view;
 using ByteView = std::span<const std::uint8_t>;
@@ -186,17 +211,15 @@ public:
                                                 RuntimeEventTypeView type,
                                                 EventHandler handler) = 0;
 
-    /// 当前对象是 target，建立订阅时不会读取或写入任何通道。
-    /// source/target 为空、通道为空、任一端已 Release 或位于不同 topology 时返回失效句柄。
-    /// source 若为 IRuntimeObjectPointer，仅在建立调用时解引用其当前绑定目标。
-    /// 句柄析构或 Cancel()、任一端 Release 或析构时都会解除订阅关系。
-    virtual RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel) = 0;
-    /// 当前对象是 target，sourceChannel 与 targetChannel 可不同；建立订阅时不读取、写入或执行初始同步。
-    /// target 为空、source 或 target 通道为空、任一端无效、已 Release 或位于不同 topology 时返回失效句柄。
-    /// source 若为 IRuntimeObjectPointer，仅在建立调用时解引用其当前绑定目标。
-    /// 返回的 RuntimeSubscription 可通过析构或 Cancel() 解除订阅；任一端 Release 或析构时也会自动解除。
+    /// 当前对象是接收端。默认在返回前从源通道同步一次，仅向新关系写入。
+    /// None 只登记后续变化。无效端点、跨拓扑、空通道、未知标志或首次同步失败返回失效句柄。
+    /// 指针端点只在建立时解引用。保存句柄以维持订阅，任一端 Release 时也会自动解除。
+    virtual RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel,
+                                                 SubscribeFlags flags = SubscribeFlags::Default) = 0;
+    /// 源通道和接收通道可以不同。
     virtual RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                                 DataChannelView targetChannel) = 0;
+                                                 DataChannelView targetChannel,
+                                                 SubscribeFlags flags = SubscribeFlags::Default) = 0;
     /// 发布内置或业务自定义事件；空字符串不会投递，data 可为 nullptr。
     /// destroyDataAfterPublish 为 false 时仅借用 data，调用方继续负责其 delete。
     /// 为 true 时本次调用立即接管 data 的独占删除责任；完整同步派发结束、
@@ -247,11 +270,12 @@ protected:
     virtual const void* QueryType(std::type_index type) const noexcept = 0;
 };
 
-/// 建立 source 到 target 的通道订阅，sourceChannel 与 targetChannel 可不同；建立时不读取、写入或执行初始同步。
+/// 与 target->SubscribeChannel(source, sourceChannel, targetChannel, flags) 相同。
 /// 通道为空、端点为空、无效、已 Release 或位于不同 topology 时返回失效句柄。
 /// source 或 target 若为 IRuntimeObjectPointer，仅在建立调用时解引用其当前绑定目标。
 /// 返回的 RuntimeSubscription 可通过析构或 Cancel() 解除订阅；任一端 Release 或析构时也会自动解除。
 RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                     IRuntimeObject* target, DataChannelView targetChannel);
+                                     IRuntimeObject* target, DataChannelView targetChannel,
+                                     SubscribeFlags flags = SubscribeFlags::Default);
 
 } // namespace iobject

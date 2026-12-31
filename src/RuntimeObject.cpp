@@ -125,12 +125,12 @@ thread_local ChannelSynchronizationContext* currentChannelSynchronizationContext
 class ChannelSynchronizationRootScope final {
 public:
     ChannelSynchronizationRootScope(const RuntimeObjectEvent& event, const RuntimeObject* source)
-        : previousContext_(currentChannelSynchronizationContext) {
-        if (previousContext_ != nullptr || event.type != RuntimeEventTypes::DataChannelChanged
-            || event.data == nullptr || event.data->As<DataChannelChangedEventData>() == nullptr) {
-            return;
-        }
+        : ChannelSynchronizationRootScope(event.type == RuntimeEventTypes::DataChannelChanged
+              && event.data && event.data->As<DataChannelChangedEventData>() ? source : nullptr) {}
 
+    explicit ChannelSynchronizationRootScope(const RuntimeObject* source)
+        : previousContext_(currentChannelSynchronizationContext) {
+        if (previousContext_ || !source) return;
         ownedContext_ = std::make_unique<ChannelSynchronizationContext>();
         ownedContext_->activePath.push_back(source);
         currentChannelSynchronizationContext = ownedContext_.get();
@@ -237,7 +237,7 @@ public:
     RuntimeSubscription addEventHandler(RuntimeObject* subscriber, IRuntimeObject* source,
                                          RuntimeEventTypeView type, EventHandler handler);
     RuntimeSubscription subscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                         IRuntimeObject* target, DataChannelView targetChannel);
+                                         IRuntimeObject* target, DataChannelView targetChannel, SubscribeFlags flags);
     void cancelSubscription(std::size_t id) noexcept;
     bool isSubscriptionActive(std::size_t id) const noexcept;
     void publish(RuntimeObject* source, const RuntimeObjectEvent& event);
@@ -250,6 +250,7 @@ private:
 
     bool wouldCreateCycle(const RuntimeObject* parent, IRuntimeObject* child) const;
     std::size_t allocateSubscriptionId() noexcept;
+    bool synchronizeChannel(std::size_t id);
     void synchronizeChannels(RuntimeObject* source, const RuntimeObjectEvent& event);
     void rebuildIncoming();
     void removeSubscription(std::size_t id) noexcept;
@@ -304,16 +305,17 @@ public:
             : RuntimeSubscription();
     }
 
-    RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel) override {
+    RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel,
+                                         SubscribeFlags flags) override {
         assertLoopThread();
-        return SubscribeChannel(source, channel, channel);
+        return SubscribeChannel(source, channel, channel, flags);
     }
 
     RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                         DataChannelView targetChannel) override {
+                                         DataChannelView targetChannel, SubscribeFlags flags) override {
         assertLoopThread();
         return state_ == RuntimeObjectState::Active
-            ? topology_->subscribeChannel(source, sourceChannel, this, targetChannel)
+            ? topology_->subscribeChannel(source, sourceChannel, this, targetChannel, flags)
             : RuntimeSubscription();
     }
 
@@ -602,12 +604,13 @@ public:
         return target_ ? target_->SubscribeEvent(source, type, std::move(handler))
                        : RuntimeSubscription();
     }
-    RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel) override {
-        return target_ ? target_->SubscribeChannel(source, channel) : RuntimeSubscription();
+    RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView channel,
+                                         SubscribeFlags flags) override {
+        return target_ ? target_->SubscribeChannel(source, channel, flags) : RuntimeSubscription();
     }
     RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                         DataChannelView targetChannel) override {
-        return target_ ? target_->SubscribeChannel(source, sourceChannel, targetChannel)
+                                         DataChannelView targetChannel, SubscribeFlags flags) override {
+        return target_ ? target_->SubscribeChannel(source, sourceChannel, targetChannel, flags)
                        : RuntimeSubscription();
     }
     void Publish(RuntimeEventTypeView t, IRuntimeObject* data, bool destroy) override { if (target_) target_->Publish(t, data, destroy); else if (destroy) delete data; }
@@ -819,12 +822,12 @@ RuntimeSubscription RuntimeTopology::addEventHandler(RuntimeObject* subscriber,
 RuntimeSubscription RuntimeTopology::subscribeChannel(IRuntimeObject* source,
                                                        DataChannelView sourceChannel,
                                                        IRuntimeObject* target,
-                                                       DataChannelView targetChannel) {
+                                                       DataChannelView targetChannel, SubscribeFlags flags) {
     source = resolveRuntimeObject(source);
     target = resolveRuntimeObject(target);
     RuntimeObject* runtimeSource = dynamic_cast<RuntimeObject*>(source);
     RuntimeObject* runtimeTarget = dynamic_cast<RuntimeObject*>(target);
-    if (sourceChannel.empty() || targetChannel.empty() || runtimeSource == nullptr || runtimeTarget == nullptr
+    if (!IsValidSubscribeFlags(flags) || sourceChannel.empty() || targetChannel.empty() || runtimeSource == nullptr || runtimeTarget == nullptr
         || !runtimeSource->isActive() || !runtimeTarget->isActive()
         || runtimeSource->topology() != this || runtimeTarget->topology() != this) {
         return RuntimeSubscription();
@@ -885,7 +888,14 @@ RuntimeSubscription RuntimeTopology::subscribeChannel(IRuntimeObject* source,
             }
             throw;
         }
-        return detail::createRuntimeSubscription(this, id);
+        // Own the relation before invoking hooks. Failure or an exception removes
+        // only this subscription, including both indices.
+        auto handle = detail::createRuntimeSubscription(this, id);
+        if ((flags & SubscribeFlags::SyncOnInit) != SubscribeFlags::None) {
+            ChannelSynchronizationRootScope root(runtimeSource);
+            if (!synchronizeChannel(id)) return {};
+        }
+        return handle;
     }
 }
 
@@ -932,43 +942,32 @@ void RuntimeTopology::synchronizeChannels(RuntimeObject* source, const RuntimeOb
 
     const std::vector<std::size_t> ids(sourceFound->second.begin(), sourceFound->second.end());
     for (const std::size_t id : ids) {
-        const auto subscriptionFound = channelSubscriptionsById_.find(id);
-        if (subscriptionFound == channelSubscriptionsById_.end()) {
-            continue;
-        }
-        const ChannelSubscription subscription = subscriptionFound->second;
-        if (subscription.source != source || !source->isActive() || !subscription.target->isActive()
-            || source->topology() != this || subscription.target->topology() != this) {
-            continue;
-        }
-
-        ChannelSynchronizationBranchScope branchScope(subscription.target);
-        if (!branchScope.entered()) {
-            continue;
-        }
-
-        std::size_t receiverCalls = 0;
-        bool writeSucceeded = false;
-        const bool readSucceeded = source->ReadData(
-            subscription.sourceChannel,
-            [&subscription, &receiverCalls, &writeSucceeded, source](ByteView bytes) {
-                ++receiverCalls;
-                if (receiverCalls == 1 && subscription.target->isActive()
-                    && subscription.target->topology() == source->topology()) {
-                    writeSucceeded = subscription.target->WriteData(subscription.targetChannel, bytes);
-                }
-            });
-        if (!readSucceeded || receiverCalls != 1 || !writeSucceeded || !source->isActive()
-            || !subscription.target->isActive() || source->topology() != this
-            || subscription.target->topology() != this) {
-            continue;
-        }
-
-        std::unique_ptr<IRuntimeObject> payload(
-            Runtime::make<DataChannelChangedEventData>(subscription.targetChannel));
-        subscription.target->Publish(
-            RuntimeEventTypes::DataChannelChanged, payload.release(), true);
+        synchronizeChannel(id);
     }
+}
+
+bool RuntimeTopology::synchronizeChannel(std::size_t id) {
+    const auto found = channelSubscriptionsById_.find(id);
+    if (found == channelSubscriptionsById_.end()) return false;
+    // Hooks may cancel subscriptions, release nodes, or add new relations.
+    const ChannelSubscription sub = found->second;
+    const auto active = [&] {
+        return channelSubscriptionsById_.contains(id) && sub.source->isActive() && sub.target->isActive()
+            && sub.source->topology() == this && sub.target->topology() == this;
+    };
+    if (!active()) return false;
+    ChannelSynchronizationBranchScope branch(sub.target);
+    if (!branch.entered()) return false;
+
+    std::size_t calls = 0;
+    bool written = false;
+    const bool read = sub.source->ReadData(sub.sourceChannel, [&](ByteView bytes) {
+        if (++calls == 1 && active()) written = sub.target->WriteData(sub.targetChannel, bytes);
+    });
+    if (!read || calls != 1 || !written || !active()) return false;
+    sub.target->Publish(RuntimeEventTypes::DataChannelChanged,
+                        Runtime::make<DataChannelChangedEventData>(sub.targetChannel), true);
+    return active();
 }
 
 void RuntimeTopology::rebuildIncoming() {
@@ -1139,8 +1138,8 @@ IRuntimeObjectPointer* createRuntimeObjectPointer(IRuntimeObject* initialObject)
 } // namespace detail
 
 RuntimeSubscription SubscribeChannel(IRuntimeObject* source, DataChannelView sourceChannel,
-                                     IRuntimeObject* target, DataChannelView targetChannel) {
-    return target ? target->SubscribeChannel(source, sourceChannel, targetChannel)
+                                     IRuntimeObject* target, DataChannelView targetChannel, SubscribeFlags flags) {
+    return target ? target->SubscribeChannel(source, sourceChannel, targetChannel, flags)
                   : RuntimeSubscription();
 }
 

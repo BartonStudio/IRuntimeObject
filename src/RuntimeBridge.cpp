@@ -7,6 +7,18 @@
 
 namespace iobject {
 
+namespace {
+std::optional<std::vector<std::uint8_t>> snapshot(const IRuntimeObject& source, DataChannelView channel) {
+    std::vector<std::uint8_t> bytes;
+    std::size_t calls = 0;
+    const bool ok = source.ReadData(channel, [&](ByteView value) {
+        if (++calls == 1 && !value.empty()) bytes.assign(value.begin(), value.end());
+    });
+    if (!ok || calls != 1) return std::nullopt;
+    return bytes;
+}
+} // namespace
+
 struct RuntimeSession::Impl {
     struct EventEntry {
         IRuntimeObject* source = nullptr;
@@ -72,6 +84,14 @@ struct RuntimeSession::Impl {
     }
 
     /// 判断该对象上是否已有指定类型的活动远程订阅（用于隐式 Released 去重）。
+    std::uint64_t storeSubscription(IRuntimeObject* source, RuntimeSubscription subscription,
+                                    RuntimeEventTypeView type) {
+        if (!subscription.IsActive()) return 0;
+        const auto id = nextSubscriptionId++;
+        eventSubscriptions.emplace(id, EventEntry{source, std::move(subscription), RuntimeEventType(type)});
+        return id;
+    }
+
     bool hasActiveEventSubscription(IRuntimeObject* source,
                                     RuntimeEventTypeView type) const noexcept {
         for (const auto& [id, entry] : eventSubscriptions) {
@@ -213,23 +233,34 @@ std::uint64_t RuntimeSession::SubscribeEvent(RemoteObjectHandle handle, RuntimeE
             }
             // 数据快照：通道变化通知在派发窗口内同步读取源对象；读失败则不携带 data。
             if (!message.channel.empty() && event.source != nullptr) {
-                std::vector<std::uint8_t> bytes;
-                if (event.source->ReadData(message.channel, [&bytes](ByteView view) {
-                        bytes.assign(view.begin(), view.end());
-                    })) {
-                    message.data = std::move(bytes);
-                }
+                message.data = snapshot(*event.source, message.channel);
             }
             callback(message);
         });
-    if (!subscription.IsActive()) {
-        return 0;
-    }
+    return impl_->storeSubscription(source, std::move(subscription), type);
+}
 
-    const std::uint64_t id = impl_->nextSubscriptionId++;
-    impl_->eventSubscriptions.emplace(
-        id, Impl::EventEntry{source, std::move(subscription), RuntimeEventType(type)});
-    return id;
+RemoteChannelSubscription RuntimeSession::SubscribeChannel(RemoteObjectHandle handle, DataChannelView channel,
+                                                            RemoteEventCallback callback, SubscribeFlags flags) {
+    auto* source = impl_->resolve(handle);
+    if (!source || !callback || channel.empty() || !IsValidSubscribeFlags(flags)) return {};
+    constexpr auto type = RuntimeEventTypes::DataChannelChanged;
+    auto subscription = impl_->relay->SubscribeEvent(
+        source, type, [handle, key = DataChannel(channel), callback = std::move(callback)](const RuntimeObjectEvent& e) {
+            const auto* changed = e.data ? e.data->As<DataChannelChangedEventData>() : nullptr;
+            if (!changed || changed->channel != key || !e.source) return;
+            // Filter before ReadData, including when another channel is expensive to read.
+            auto data = snapshot(*e.source, key);
+            if (data) callback({handle, e.type, key, std::move(data)});
+        });
+    if (!subscription.IsActive()) return {};
+    RemoteChannelSubscription result;
+    if ((flags & SubscribeFlags::SyncOnInit) != SubscribeFlags::None) {
+        result.initial = snapshot(*source, channel);
+        if (!result.initial || !subscription.IsActive()) return {};
+    }
+    result.id = impl_->storeSubscription(source, std::move(subscription), type);
+    return result;
 }
 
 void RuntimeSession::CancelEvent(std::uint64_t subscriptionId) noexcept {

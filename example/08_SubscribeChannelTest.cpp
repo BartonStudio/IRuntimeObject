@@ -101,12 +101,12 @@ int main() {
     IRuntimeObject* objectC = Runtime::make<CounterState>("C", 0);
     IRuntimeObject* objectD = Runtime::make<CounterState>("D", 0);
 
+    std::cout << "\n=== 1. 建立订阅，同名和映射通道立即同步，D 只接收后续变化 ===\n";
     RuntimeSubscription sameName = objectB->SubscribeChannel(objectA, "State");
     RuntimeSubscription mapped = objectC->SubscribeChannel(objectA, "State", "Replica");
     RuntimeSubscription publicFunction = iobject::SubscribeChannel(
-        objectB, "State", objectD, "State");
+        objectB, "State", objectD, "State", iobject::SubscribeFlags::None);
 
-    std::cout << "\n=== 1. 建立同名、映射和公共四参数订阅 ===\n";
     std::cout << "  sameName 有效：" << sameName.IsActive() << '\n';
     std::cout << "  mapped 有效：" << mapped.IsActive() << '\n';
     std::cout << "  publicFunction 有效：" << publicFunction.IsActive() << '\n';
@@ -144,7 +144,7 @@ int main() {
     std::cout << "\n=== 5. A -> B -> C -> B 环路被重复节点截断 ===\n";
     RuntimeSubscription loopAB = objectB->SubscribeChannel(objectA, "State");
     RuntimeSubscription loopBC = objectC->SubscribeChannel(objectB, "State");
-    RuntimeSubscription loopCB = objectB->SubscribeChannel(objectC, "State");
+    RuntimeSubscription loopCB = objectB->SubscribeChannel(objectC, "State", iobject::SubscribeFlags::None);
     std::cout << "  loopAB/loopBC/loopCB 有效：" << loopAB.IsActive() << '/'
               << loopBC.IsActive() << '/' << loopCB.IsActive() << '\n';
     const std::array<std::uint8_t, 4> value40 = Encode(40);

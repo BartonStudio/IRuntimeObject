@@ -33,6 +33,20 @@ public:
     }
 
     bool ReadData(iobject::DataChannelView channel, iobject::DataReceiver receiver) const {
+        if (channel == "DuringRead") {
+            const std::uint8_t byte = nested_ ? 8 : 7;
+            receiver(iobject::ByteView(&byte, 1));
+            if (!nested_) {
+                nested_ = true;
+                node_->Publish(iobject::RuntimeEventTypes::DataChannelChanged,
+                    iobject::Runtime::make<iobject::DataChannelChangedEventData>("DuringRead"), true);
+            }
+            return true;
+        }
+        if (channel == "Empty") {
+            receiver({});
+            return true;
+        }
         if (channel != "Value") {
             return false;
         }
@@ -48,6 +62,7 @@ public:
 private:
     iobject::IRuntimeObject* node_ = nullptr;
     int value_ = 0;
+    mutable bool nested_ = false;
 };
 
 struct Loopback {
@@ -163,6 +178,54 @@ int main() {
     // 4. 无效 addr 订阅：AddrInvalid。
     TEST_CHECK(errorCode(loop.call("SubscribeEvent",
         {{"addr", MsgPack(std::uint64_t(999999))}, {"type", MsgPack("X")}})) == "AddrInvalid");
+
+    // Initial delivery is part of the response. No broadcast to older subscribers.
+    auto channel = [&](const char* key, MsgPack flags) {
+        return loop.call("SubscribeChannel", {{"addr", MsgPack(addr)}, {"channel", key}, {"flags", flags}});
+    };
+    const auto initial = loop.call("SubscribeChannel", {{"addr", MsgPack(addr)}, {"channel", "Value"}});
+    TEST_CHECK(initial["ok"].bool_value() && initial["data"].is_binary());
+    TEST_CHECK(initial["data"].binary_items() == MsgPack::binary{2});
+    const auto beforeSecond = loop.outbox.size();
+    const auto explicitSync = channel("Value", 1);
+    TEST_CHECK(explicitSync["ok"].bool_value() && explicitSync["data"] == initial["data"]);
+    TEST_CHECK(loop.outbox.size() == beforeSecond + 1);
+    TEST_CHECK(loop.call("CancelEvent", {{"subscription", explicitSync["subscription"]}})["ok"].bool_value());
+    const auto changes = channel("Value", 0);
+    TEST_CHECK(changes["ok"].bool_value() && changes["data"].is_null());
+    const auto empty = channel("Empty", 1);
+    TEST_CHECK(empty["data"].is_binary() && empty["data"].binary_items().empty());
+    TEST_CHECK(errorCode(channel("Missing", 1)) == "OperationFailed");
+    TEST_CHECK(errorCode(channel("", 1)) == "MalformedMessage");
+    TEST_CHECK(errorCode(channel("Value", 2)) == "MalformedMessage");
+    TEST_CHECK(errorCode(channel("Value", -1)) == "MalformedMessage");
+    TEST_CHECK(errorCode(channel("Value", true)) == "MalformedMessage");
+    TEST_CHECK(errorCode(channel("Value", MsgPack())) == "MalformedMessage");
+    TEST_CHECK(errorCode(channel("Value", MsgPack(std::uint64_t{1} << 32))) == "MalformedMessage");
+    const auto beforeChanges = loop.outbox.size();
+    counter->PublishMissing();
+    TEST_CHECK(loop.outbox.size() == beforeChanges);
+    counter->Increase();
+    TEST_CHECK(loop.outbox.size() == beforeChanges + 2);
+    TEST_CHECK(loop.lastFrame()["data"].binary_items() == MsgPack::binary{3});
+    TEST_CHECK(loop.lastFrame()["subscription"] == changes["subscription"]);
+    TEST_CHECK(loop.call("CancelEvent", {{"subscription", changes["subscription"]}})["ok"].bool_value());
+    const auto remaining = loop.outbox.size();
+    counter->Increase();
+    TEST_CHECK(loop.outbox.size() == remaining + 1);
+    TEST_CHECK(loop.lastFrame()["subscription"] == initial["subscription"]);
+
+    // A reentrant change is delivered after the snapshot with the actual ID.
+    const auto beforeNested = loop.outbox.size();
+    channel("DuringRead", 1);
+    TEST_CHECK(loop.outbox.size() == beforeNested + 2);
+    std::string parseError;
+    const auto ack = MsgPack::parse(loop.outbox[beforeNested], parseError);
+    TEST_CHECK(parseError.empty() && ack["ok"].bool_value() && ack["subscription"].int64_value() > 0);
+    TEST_CHECK(ack["data"].binary_items() == MsgPack::binary{7});
+    const auto update = loop.lastFrame();
+    TEST_CHECK(update["subscription"] == ack["subscription"]);
+    TEST_CHECK(update["data"].binary_items() == MsgPack::binary{8});
 
     // 5. 订阅 Released：对象 Release 后收到事件帧，channel 为空字符串。
     const MsgPack releasedSub = loop.call("SubscribeEvent",

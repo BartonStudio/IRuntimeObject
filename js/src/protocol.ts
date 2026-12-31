@@ -12,7 +12,17 @@ export type SubscriptionId = number;
 /** 请求 ID：客户端自选，会话内唯一即可，用于关联响应。 */
 export type RequestId = number;
 
-/** 协议操作全集（10 个：握手 Connect 加 9 个会话操作）。 */
+/** 通道订阅标志，可用 | 组合。None 显式关闭首次同步。 */
+const syncOnInit = 1 << 0;
+export const SubscribeFlags = Object.freeze({
+  None: 0,
+  SyncOnInit: syncOnInit,
+  Default: syncOnInit,
+});
+export type SubscribeFlags = number;
+export type ChannelHandler = (data: Uint8Array) => void;
+
+/** 握手和会话操作。 */
 export type Op =
   | "Connect"
   | "GetChildItem"
@@ -22,6 +32,7 @@ export type Op =
   | "WriteData"
   | "Invoke"
   | "SubscribeEvent"
+  | "SubscribeChannel"
   | "CancelEvent"
   | "Close";
 
